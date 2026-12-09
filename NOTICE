@@ -1,0 +1,28 @@
+FaceLogon
+Copyright (c) 2026 Nuran Eliyev
+
+This product bundles the following third-party components when it is built
+and installed:
+
+- OpenCV (https://opencv.org), Apache License 2.0.
+  Copyright (C) OpenCV team.
+
+- YuNet face detector (face_detection_yunet_2023mar.onnx) and SFace face
+  recognizer (face_recognition_sface_2021dec.onnx) from the OpenCV Zoo
+  (https://github.com/opencv/opencv_zoo), Apache License 2.0.
+  Copyright (C) OpenCV team and the model authors.
+
+- MiniFASNetV2 face anti-spoofing model (minifasnet_v2.onnx) from
+  Silent-Face-Anti-Spoofing (https://github.com/minivision-ai/Silent-Face-Anti-Spoofing),
+  Apache License 2.0. Copyright (C) Beijing Mininglamp Vision Technology Co., Ltd.
+  (minivision-ai). ONNX export of the original 2.7_80x80_MiniFASNetV2 weights from
+  https://huggingface.co/garciafido/minifasnet-v2-anti-spoofing-onnx, Apache License 2.0.
+
+- MiniFASNetV1SE face anti-spoofing model (minifasnet_v1se.onnx), the original
+  4_0_0_80x80_MiniFASNetV1SE weights from Silent-Face-Anti-Spoofing (Apache License 2.0,
+  same copyright as above), in the ONNX conversion published by the deepface_models
+  repository (https://github.com/serengil/deepface_models, MIT License,
+  Copyright (c) 2019 Sefik Ilkin Serengil).
+
+FaceLogon's own source code is under the MIT license in the LICENSE file.
+The Apache License 2.0 text is at https://www.apache.org/licenses/LICENSE-2.0

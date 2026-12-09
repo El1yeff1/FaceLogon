@@ -1,0 +1,607 @@
+#include "helper/engine.hpp"
+
+#include "facelogon/core.hpp"
+#include "helper/liveness_probe.hpp"
+#include "win/nt_status.h"
+#include "win/system.hpp"
+
+#include <opencv2/core.hpp>
+#include <opencv2/core/utils/logger.hpp>
+#include <opencv2/dnn.hpp>
+#include <opencv2/imgproc.hpp>
+#include <opencv2/objdetect/face.hpp>
+#include <opencv2/videoio.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdlib>
+#include <future>
+#include <iostream>
+#include <mutex>
+#include <thread>
+
+namespace {
+
+constexpr wchar_t kYunetName[] = L"face_detection_yunet_2023mar.onnx";
+constexpr wchar_t kSfaceName[] = L"face_recognition_sface_2021dec.onnx";
+constexpr int kMaxProbeSamples = 5;
+// Two frames of the same person, both looking roughly at the camera, are far
+// above this. A different person is well below it.
+constexpr float kSameFaceMin = 0.30f;
+// How far the nose may sit from the middle of the eyes, in eye distances,
+// for a frame to count as facing the camera.
+constexpr float kFrontalYaw = 0.18f;
+// Frames are scaled down to this width for face detection.
+constexpr int kDetectWidth = 320;
+
+void PrintResult(const facelogon::HelperResult& result) {
+    std::cout << facelogon::formatHelperResult(result) << std::flush;
+}
+
+void PrintProgress(int captured, int needed) {
+    std::cout << facelogon::formatProgressLine(captured, needed) << "\n" << std::flush;
+}
+
+bool Cancelled(HANDLE cancel) {
+    return cancel != nullptr && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0;
+}
+
+using Clock = std::chrono::steady_clock;
+
+long long MsSince(Clock::time_point start) {
+    return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
+}
+
+// Finds the most confident face. Detection runs on a smaller copy of the
+// frame, brightened when it is dark, and the result is scaled back to the
+// full frame.
+bool DetectFace(cv::FaceDetectorYN& detector, const cv::Mat& frame, cv::Mat* faceRow, bool* dark) {
+    if (frame.empty()) {
+        return false;
+    }
+    const double scale = frame.cols > kDetectWidth ? static_cast<double>(kDetectWidth) / frame.cols : 1.0;
+    cv::Mat small;
+    if (scale < 1.0) {
+        cv::resize(frame, small, cv::Size(), scale, scale, cv::INTER_AREA);
+    } else {
+        small = frame;
+    }
+    cv::Mat gray;
+    cv::cvtColor(small, gray, cv::COLOR_BGR2GRAY);
+    const double brightness = cv::mean(gray)[0];
+    *dark = brightness < 70.0;
+    if (*dark) {
+        // Gamma lift for a dark room; only used to find the face.
+        static const cv::Mat lut = [] {
+            cv::Mat table(1, 256, CV_8U);
+            for (int i = 0; i < 256; ++i) {
+                table.at<unsigned char>(i) = cv::saturate_cast<unsigned char>(std::pow(i / 255.0, 0.6) * 255.0);
+            }
+            return table;
+        }();
+        cv::Mat lifted;
+        cv::LUT(small, lut, lifted);
+        small = lifted;
+    }
+    detector.setInputSize(cv::Size(small.cols, small.rows));
+    cv::Mat faces;
+    detector.detect(small, faces);
+    if (faces.empty() || faces.rows < 1 || faces.cols < 15) {
+        return false;
+    }
+    if (faces.type() != CV_32F) {
+        faces.convertTo(faces, CV_32F);
+    }
+    int best = 0;
+    float bestScore = faces.at<float>(0, 14);
+    for (int row = 1; row < faces.rows; ++row) {
+        const float score = faces.at<float>(row, 14);
+        if (score > bestScore) {
+            bestScore = score;
+            best = row;
+        }
+    }
+    if (bestScore < 0.6f) {
+        return false;
+    }
+    cv::Mat row = faces.row(best).clone();
+    const float back = static_cast<float>(1.0 / scale);
+    for (int c = 0; c < 14; ++c) {
+        row.at<float>(0, c) *= back;
+    }
+    *faceRow = row;
+    return true;
+}
+
+bool Embed(cv::FaceRecognizerSF& recognizer, const cv::Mat& frame, const cv::Mat& faceRow, std::vector<float>* embedding) {
+    cv::Mat aligned;
+    recognizer.alignCrop(frame, faceRow, aligned);
+    if (aligned.empty()) {
+        return false;
+    }
+    cv::Mat feature;
+    recognizer.feature(aligned, feature);
+    if (feature.empty()) {
+        return false;
+    }
+    if (!feature.isContinuous()) {
+        feature = feature.clone();
+    }
+    feature = feature.reshape(1, static_cast<int>(feature.total()));
+    embedding->assign(feature.ptr<float>(), feature.ptr<float>() + feature.total());
+    if (static_cast<int>(embedding->size()) != facelogon::kDefaultEmbeddingDim || !facelogon::l2Normalize(*embedding)) {
+        embedding->clear();
+        return false;
+    }
+    return true;
+}
+
+facelogon::Landmarks5 MarksFromRow(const cv::Mat& row) {
+    facelogon::Landmarks5 marks;
+    for (int i = 0; i < 5; ++i) {
+        marks.p[i].x = row.at<float>(0, 4 + i * 2);
+        marks.p[i].y = row.at<float>(0, 5 + i * 2);
+    }
+    return marks;
+}
+
+bool OpenWith(cv::VideoCapture& capture, int index, int api) {
+    if (api == cv::CAP_MSMF) {
+        // Media Foundation opens much faster without the hardware
+        // transform search.
+        _putenv_s("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0");
+    }
+    try {
+        capture.open(index, api);
+    } catch (const cv::Exception&) {
+        return false;
+    }
+    return capture.isOpened();
+}
+
+cv::VideoCapture OpenCamera(int index, int backend) {
+    cv::VideoCapture capture;
+    const bool dshowFirst = backend != 2;
+    if (dshowFirst) {
+        if (!OpenWith(capture, index, cv::CAP_DSHOW) && backend == 0) {
+            OpenWith(capture, index, cv::CAP_MSMF);
+        }
+    } else {
+        OpenWith(capture, index, cv::CAP_MSMF);
+    }
+    if (!capture.isOpened() && backend == 0) {
+        try {
+            capture.open(index);
+        } catch (const cv::Exception&) {
+        }
+    }
+    // Asking this webcam for another size or format takes up to a second
+    // and is ignored anyway, so the camera keeps its own mode. Frames are
+    // scaled down where the checks need it.
+    return capture;
+}
+
+// Reads the camera on its own thread and keeps only the newest frame, so
+// the slower face checks never work on an old picture.
+class FrameGrabber {
+public:
+    explicit FrameGrabber(cv::VideoCapture& camera) : camera_(camera) {
+        thread_ = std::thread([this] { Run(); });
+    }
+    ~FrameGrabber() { Stop(); }
+
+    void Stop() {
+        stop_.store(true);
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+    }
+
+    // Waits up to waitMs for a frame newer than the last one returned.
+    bool Next(cv::Mat* frame, int waitMs) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (!ready_.wait_for(lock, std::chrono::milliseconds(waitMs), [this] { return seq_ != taken_ || stop_.load(); })) {
+            return false;
+        }
+        if (seq_ == taken_) {
+            return false;
+        }
+        taken_ = seq_;
+        *frame = latest_;
+        latest_ = cv::Mat();
+        return !frame->empty();
+    }
+
+    int failures() const { return failures_.load(); }
+
+private:
+    void Run() {
+        while (!stop_.load()) {
+            cv::Mat frame;
+            bool ok = false;
+            try {
+                ok = camera_.read(frame) && !frame.empty();
+            } catch (const cv::Exception&) {
+                ok = false;
+            }
+            if (!ok) {
+                failures_.fetch_add(1);
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                continue;
+            }
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                latest_ = frame;
+                ++seq_;
+            }
+            ready_.notify_one();
+        }
+        ready_.notify_all();
+    }
+
+    cv::VideoCapture& camera_;
+    std::thread thread_;
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    cv::Mat latest_;
+    std::uint64_t seq_ = 0;
+    std::uint64_t taken_ = 0;
+    std::atomic<bool> stop_{false};
+    std::atomic<int> failures_{0};
+};
+
+}  // namespace
+
+int RunCameraBench(int cameraIndex) {
+    cv::utils::logging::setLogLevel(cv::utils::logging::LOG_LEVEL_SILENT);
+    struct Variant {
+        const char* name;
+        int api;
+        int config;  // 0 none, 1 size only, 2 MJPG and size, 3 size then MJPG
+    };
+    const Variant variants[] = {{"dshow-plain", cv::CAP_DSHOW, 0}, {"dshow-size", cv::CAP_DSHOW, 1},
+                                {"dshow-mjpg-size", cv::CAP_DSHOW, 2}, {"dshow-size-mjpg", cv::CAP_DSHOW, 3},
+                                {"msmf-plain", cv::CAP_MSMF, 0}, {"msmf-size", cv::CAP_MSMF, 1}};
+    for (const auto& v : variants) {
+        const auto start = Clock::now();
+        cv::VideoCapture capture;
+        bool opened = false;
+        try {
+            opened = capture.open(cameraIndex, v.api);
+        } catch (const cv::Exception&) {
+            opened = false;
+        }
+        const long long openMs = MsSince(start);
+        if (!opened) {
+            std::cout << v.name << " open_failed open_ms=" << openMs << "\n";
+            continue;
+        }
+        if (v.config == 2) {
+            capture.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
+        }
+        if (v.config >= 1) {
+            capture.set(cv::CAP_PROP_FRAME_WIDTH, 640);
+            capture.set(cv::CAP_PROP_FRAME_HEIGHT, 480);
+        }
+        if (v.config == 3) {
+            capture.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
+        }
+        const long long configured = MsSince(start);
+        long long firstMs = -1;
+        long long tenMs = -1;
+        int width = 0;
+        int height = 0;
+        int frames = 0;
+        while (MsSince(start) < 6000 && frames < 10) {
+            cv::Mat frame;
+            if (capture.read(frame) && !frame.empty()) {
+                ++frames;
+                if (frames == 1) {
+                    firstMs = MsSince(start);
+                    width = frame.cols;
+                    height = frame.rows;
+                }
+            }
+        }
+        if (frames >= 10) {
+            tenMs = MsSince(start);
+        }
+        std::cout << v.name << " open_ms=" << openMs << " configured_ms=" << configured << " first_frame_ms=" << firstMs
+                  << " ten_frames_ms=" << tenMs << " size=" << width << "x" << height << "\n";
+        capture.release();
+    }
+    return 0;
+}
+
+int RunHelper(const HelperOptions& options) {
+    const auto processStart = Clock::now();
+    cv::utils::logging::setLogLevel(cv::utils::logging::LOG_LEVEL_SILENT);
+    cv::setNumThreads(4);
+
+    facelogon::HelperResult result;
+    result.status = facelogon::HelperStatus::Error;
+    result.needed = options.enroll ? options.samples : options.minSamples;
+
+    const std::wstring yunet = options.modelDir + L"\\" + kYunetName;
+    const std::wstring sface = options.modelDir + L"\\" + kSfaceName;
+    if (GetFileAttributesW(yunet.c_str()) == INVALID_FILE_ATTRIBUTES ||
+        GetFileAttributesW(sface.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        result.message = "model_missing";
+        PrintResult(result);
+        return 14;
+    }
+
+    HANDLE cancel = nullptr;
+    if (!options.cancelEvent.empty() && options.cancelEvent != L"none") {
+        cancel = OpenEventW(SYNCHRONIZE, FALSE, options.cancelEvent.c_str());
+    }
+    auto finish = [&](int code) {
+        if (cancel) {
+            CloseHandle(cancel);
+            cancel = nullptr;
+        }
+        return code;
+    };
+
+    try {
+        const bool checkLiveness = !options.enroll && options.requireLiveness;
+        facelogon::Challenge challenge = facelogon::Challenge::Left;
+        const bool haveChallenge = facelogon::parseChallenge(facelogon::win::WideToUtf8(options.challenge), &challenge);
+
+        // The camera opens while the networks load; both take a while.
+        auto cameraJob = std::async(std::launch::async, [&] {
+            const auto start = Clock::now();
+            cv::VideoCapture capture = OpenCamera(options.cameraIndex, options.cameraBackend);
+            return std::make_pair(std::move(capture), MsSince(start));
+        });
+        auto recognizerJob = std::async(std::launch::async, [&] {
+            auto net = cv::FaceRecognizerSF::create(facelogon::win::WideToUtf8(sface), "", cv::dnn::DNN_BACKEND_OPENCV,
+                                                    cv::dnn::DNN_TARGET_CPU);
+            if (!net.empty()) {
+                // One run on a blank face so the first real one is fast.
+                cv::Mat blank(112, 112, CV_8UC3, cv::Scalar(0, 0, 0));
+                cv::Mat feature;
+                net->feature(blank, feature);
+            }
+            return net;
+        });
+        std::unique_ptr<LivenessProbe> liveness;
+        std::future<void> livenessJob;
+        if (checkLiveness) {
+            livenessJob = std::async(std::launch::async, [&] {
+                liveness = std::make_unique<LivenessProbe>(options.modelDir, options.liveness, haveChallenge, challenge,
+                                                           options.livenessDebug);
+            });
+        }
+        auto detector = cv::FaceDetectorYN::create(facelogon::win::WideToUtf8(yunet), "", cv::Size(kDetectWidth, 240), 0.8f,
+                                                   0.3f, 5000, cv::dnn::DNN_BACKEND_OPENCV, cv::dnn::DNN_TARGET_CPU);
+        if (!detector.empty()) {
+            cv::Mat blank(240, kDetectWidth, CV_8UC3, cv::Scalar(0, 0, 0));
+            cv::Mat faces;
+            detector->detect(blank, faces);
+        }
+        auto recognizer = recognizerJob.get();
+        if (livenessJob.valid()) {
+            livenessJob.get();
+        }
+        const long long modelsMs = MsSince(processStart);
+        auto opened = cameraJob.get();
+        cv::VideoCapture camera = std::move(opened.first);
+        const long long cameraMs = opened.second;
+        const long long readyMs = MsSince(processStart);
+
+        if (detector.empty() || recognizer.empty()) {
+            result.message = "model_missing";
+            PrintResult(result);
+            return finish(14);
+        }
+        if (checkLiveness && !liveness->modelsReady()) {
+            facelogon::win::LogLine(L"helper", L"anti-spoofing model missing");
+        }
+        if (!camera.isOpened()) {
+            result.message = "camera_open_failed";
+            PrintResult(result);
+            facelogon::win::LogLine(L"helper", L"camera_open_failed index " + std::to_wstring(options.cameraIndex));
+            return finish(11);
+        }
+
+        std::vector<std::vector<float>> samples;
+        std::vector<float> samplePrime;
+        bool faceChanged = false;
+        const auto started = Clock::now();
+        const facelogon::ScanBudget budget(options.timeoutSec, 0);
+        bool timedOut = false;
+        const int target = options.enroll ? options.samples : options.minSamples;
+        const int minimum = options.enroll ? facelogon::kEnrollMinSamples : 1;
+        facelogon::LivenessVerdict verdict;
+        const int keepSamples = options.enroll ? target : std::max(target, kMaxProbeSamples);
+        long long firstFrameMs = -1;
+        long long firstFaceMs = -1;
+        long long decidedMs = -1;
+        long long processMs = 0;
+        int frames = 0;
+        int faceFrames = 0;
+        int embedded = 0;
+        bool anyDark = false;
+
+        FrameGrabber grabber(camera);
+        while (true) {
+            if (Cancelled(cancel)) {
+                grabber.Stop();
+                camera.release();
+                result.message = "cancelled";
+                PrintResult(result);
+                return finish(0);
+            }
+            // A sign-in scan has a hard time limit that also covers model
+            // loading and opening the camera. Enrollment keeps its own.
+            const long long since = options.enroll ? MsSince(started) : MsSince(processStart);
+            if (budget.expired(since)) {
+                timedOut = true;
+                break;
+            }
+            cv::Mat frame;
+            if (!grabber.Next(&frame, 200)) {
+                continue;
+            }
+            const auto frameStart = Clock::now();
+            ++frames;
+            if (firstFrameMs < 0) {
+                firstFrameMs = MsSince(processStart);
+            }
+            cv::Mat faceRow;
+            bool dark = false;
+            if (!DetectFace(*detector, frame, &faceRow, &dark)) {
+                processMs += MsSince(frameStart);
+                continue;
+            }
+            anyDark = anyDark || dark;
+            ++faceFrames;
+            if (firstFaceMs < 0) {
+                firstFaceMs = MsSince(processStart);
+            }
+            const auto marks = MarksFromRow(faceRow);
+            const auto pose = facelogon::headPose(marks);
+            const bool frontal = pose.valid && std::fabs(pose.yaw) <= kFrontalYaw;
+            // The recognizer is the slowest network, so it only runs on
+            // frames facing the camera: for the samples, and now and then
+            // to check that the same person is still there.
+            const bool wantSample = static_cast<int>(samples.size()) < keepSamples &&
+                                    (frontal || options.enroll || (MsSince(started) > 1500 && samples.empty()));
+            const bool wantCheck = checkLiveness && frontal && !samplePrime.empty() && (faceFrames % 4) == 0;
+            if (wantSample || wantCheck) {
+                std::vector<float> embedding;
+                if (Embed(*recognizer, frame, faceRow, &embedding)) {
+                    ++embedded;
+                    if (samplePrime.empty()) {
+                        samplePrime = embedding;
+                    } else if (facelogon::cosineSimilarity(samplePrime, embedding) < kSameFaceMin) {
+                        faceChanged = true;
+                    }
+                    if (wantSample) {
+                        samples.push_back(std::move(embedding));
+                        PrintProgress(static_cast<int>(samples.size()), target);
+                    }
+                }
+            }
+            const bool enough = static_cast<int>(samples.size()) >= target;
+            if (!checkLiveness) {
+                processMs += MsSince(frameStart);
+                if (enough) {
+                    decidedMs = MsSince(processStart);
+                    break;
+                }
+                continue;
+            }
+            liveness->addFrame(frame, faceRow, MsSince(started));
+            if (liveness->takePrompt()) {
+                std::cout << "FACELOGON_PROMPT challenge=" << facelogon::challengeName(liveness->challenge()) << "\n"
+                          << std::flush;
+            }
+            verdict = liveness->verdict();
+            processMs += MsSince(frameStart);
+            if (faceChanged) {
+                decidedMs = MsSince(processStart);
+                break;
+            }
+            if (enough && verdict.passed) {
+                decidedMs = MsSince(processStart);
+                break;
+            }
+            // Once the outcome is fixed, more frames do not change it.
+            if (enough && liveness->settled()) {
+                decidedMs = MsSince(processStart);
+                break;
+            }
+        }
+        grabber.Stop();
+        camera.release();
+        if (checkLiveness) {
+            verdict = liveness->verdict();
+        }
+        wchar_t timing[320];
+        swprintf_s(timing,
+                   L"timing models_ms=%lld camera_open_ms=%lld ready_ms=%lld first_frame_ms=%lld first_face_ms=%lld "
+                   L"decided_ms=%lld total_ms=%lld frames=%d face_frames=%d embedded=%d avg_frame_ms=%.1f dark=%d",
+                   modelsMs, cameraMs, readyMs, firstFrameMs, firstFaceMs, decidedMs, MsSince(processStart), frames,
+                   faceFrames, embedded, frames > 0 ? static_cast<double>(processMs) / frames : 0.0, anyDark ? 1 : 0);
+        std::cout << "FACELOGON_TIMING " << facelogon::win::WideToUtf8(timing) << "\n" << std::flush;
+
+        if (static_cast<int>(samples.size()) < minimum) {
+            result.message = samples.empty() ? "no_face" : "not_enough_samples";
+            result.samples = static_cast<int>(samples.size());
+            result.liveness = false;
+            PrintResult(result);
+            facelogon::win::LogLine(L"helper", std::wstring(L"no usable face | ") + timing);
+            return finish(12);
+        }
+
+        std::vector<float> averaged;
+        std::string averageError;
+        if (!facelogon::averageEmbeddings(samples, &averaged, &averageError)) {
+            result.message = "average_failed";
+            PrintResult(result);
+            return finish(16);
+        }
+
+        facelogon::EmbeddingFile file;
+        file.sampleCount = static_cast<std::uint32_t>(samples.size());
+        file.flags = checkLiveness && verdict.passed ? facelogon::kEmbedFlagLiveness : 0;
+        file.values = averaged;
+        std::vector<std::uint8_t> bytes;
+        if (!facelogon::saveEmbeddingBytes(file, &bytes, &averageError)) {
+            result.message = "save_failed";
+            PrintResult(result);
+            return finish(16);
+        }
+        if (options.enroll) {
+            std::wstring writeError;
+            if (!facelogon::win::WriteBinaryFile(options.outputPath, bytes, &writeError)) {
+                result.message = "save_failed";
+                PrintResult(result);
+                return finish(16);
+            }
+            result.status = facelogon::HelperStatus::Enrolled;
+        } else {
+            result.status = facelogon::HelperStatus::Probe;
+            result.embedding = averaged;
+        }
+        result.samples = static_cast<int>(samples.size());
+        if (checkLiveness) {
+            liveness->fill(&result);
+        }
+        result.dim = static_cast<int>(averaged.size());
+        result.message = "ok";
+        if (checkLiveness && faceChanged) {
+            result.liveness = false;
+            result.message = "face_changed";
+        } else if (checkLiveness && !result.liveness) {
+            result.message = liveness->modelsReady() ? verdict.reason : "antispoof_model_missing";
+            if (result.message.empty()) {
+                result.message = "spoof_suspected";
+            }
+        }
+        PrintResult(result);
+        if (checkLiveness) {
+            facelogon::win::LogLine(L"helper", liveness->summary() + (faceChanged ? L" | face_changed" : L"") +
+                                                   (timedOut ? L" | timeout" : L"") + L" | " + timing);
+        } else {
+            facelogon::win::LogLine(L"helper", timing);
+        }
+        facelogon::win::LogLine(L"helper", options.enroll ? L"enroll capture ok" : L"probe capture ok");
+        return finish(0);
+    } catch (const cv::Exception&) {
+        result.message = "opencv_error";
+        PrintResult(result);
+    } catch (const std::exception&) {
+        result.message = "internal_error";
+        PrintResult(result);
+    } catch (...) {
+        result.message = "internal_error";
+        PrintResult(result);
+    }
+    return finish(16);
+}

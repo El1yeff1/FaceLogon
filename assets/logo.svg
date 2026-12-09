@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>FaceLogon</title>
+  <rect width="512" height="512" rx="116" fill="#000"/>
+  <g fill="none" stroke="#fff" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M124 196V172a48 48 0 0 1 48-48h24"/>
+    <path d="M316 124h24a48 48 0 0 1 48 48v24"/>
+    <path d="M388 316v24a48 48 0 0 1-48 48h-24"/>
+    <path d="M196 388h-24a48 48 0 0 1-48-48v-24"/>
+    <path d="M204 206v30"/>
+    <path d="M308 206v30"/>
+    <path d="M262 206v76h-20"/>
+    <path d="M206 318c28 26 72 26 100 0"/>
+  </g>
+</svg>

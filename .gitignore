@@ -1,0 +1,29 @@
+# Build output
+build/
+dist/
+release/
+out/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+
+# Downloaded at build time by build.ps1
+deps/
+downloads/
+models/
+*.onnx
+
+# Visual Studio and compiler files
+.vs/
+*.user
+*.suo
+*.pdb
+*.obj
+*.ilk
+*.exp
+*.lib
+
+# Logs and archives
+*.log
+*.zip

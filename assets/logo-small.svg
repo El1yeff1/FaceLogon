@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>FaceLogon</title>
+  <rect width="512" height="512" rx="104" fill="#000"/>
+  <g fill="none" stroke="#fff" stroke-width="46" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M104 200V160a56 56 0 0 1 56-56h40"/>
+    <path d="M312 104h40a56 56 0 0 1 56 56v40"/>
+    <path d="M408 312v40a56 56 0 0 1-56 56h-40"/>
+    <path d="M200 408h-40a56 56 0 0 1-56-56v-40"/>
+    <path d="M200 212v28"/>
+    <path d="M312 212v28"/>
+    <path d="M196 316c34 30 86 30 120 0"/>
+  </g>
+</svg>

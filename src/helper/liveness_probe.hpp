@@ -1,0 +1,69 @@
+#pragma once
+
+#include "facelogon/core.hpp"
+
+#include <opencv2/core.hpp>
+#include <opencv2/dnn.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+// Collects the liveness evidence for one scan: anti-spoofing model scores,
+// the head-turn challenge, the depth (planarity) check on tracked feature
+// points, and screen-frame and moire cues. See LivenessConfig in core.hpp.
+class LivenessProbe {
+public:
+    LivenessProbe(const std::wstring& modelDir, const facelogon::LivenessConfig& config, bool haveChallenge,
+                  facelogon::Challenge challenge, bool debug);
+
+    bool modelsReady() const { return haveV2_ && haveV1se_; }
+    void addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::int64_t timeMs);
+
+    facelogon::LivenessVerdict verdict() const;
+    // True once more frames cannot change the outcome: the challenge has
+    // passed or failed, or the models have seen a steady run of spoof frames.
+    bool settled() const;
+    void fill(facelogon::HelperResult* result) const;
+    // True once, when the scan starts asking for a head movement.
+    bool takePrompt();
+    bool challengeStarted() const { return tracker_ != nullptr; }
+    facelogon::Challenge challenge() const { return challenge_; }
+    std::wstring summary() const;
+
+private:
+    float PassiveScore(const cv::Mat& frame, const cv::Mat& faceRow, float* v2, float* v1se);
+    void StartTracking(const cv::Mat& gray, const cv::Rect& face, float eyeDistance);
+    void TrackAndMeasure(const cv::Mat& gray, bool measure);
+    void StartChallenge();
+
+    facelogon::LivenessConfig config_;
+    bool debug_ = false;
+    bool haveChallenge_ = false;
+    facelogon::Challenge challenge_ = facelogon::Challenge::Left;
+    std::unique_ptr<facelogon::ChallengeTracker> tracker_;
+
+    cv::dnn::Net v2_;
+    cv::dnn::Net v1se_;
+    bool haveV2_ = false;
+    bool haveV1se_ = false;
+
+    facelogon::LivenessEvidence evidence_;
+    std::vector<facelogon::Landmarks5> marks_;
+    double moireSum_ = 0.0;
+    int moireFrames_ = 0;
+
+    bool tracking_ = false;
+    cv::Mat baseGray_;
+    std::vector<cv::Point2f> basePoints_;
+    std::vector<cv::Point2f> lastPoints_;
+    float baseEye_ = 0.f;
+    float bestPeak_ = -1.f;
+    float peakNoise_ = 0.f;
+    std::int64_t firstFaceMs_ = -1;
+    std::int64_t lastMs_ = 0;
+    int frameIndex_ = 0;
+    bool promptPending_ = false;
+    facelogon::PassiveStep step_ = facelogon::PassiveStep::Wait;
+};
