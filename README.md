@@ -192,3 +192,4 @@ See [NOTICE](NOTICE) for the full attributions.
 FaceLogon is released under the [MIT License](LICENSE). The bundled models and OpenCV keep their own licenses (see [NOTICE](NOTICE)).
 
 Made by **Nuran Eliyev**.
+
