@@ -273,3 +273,4 @@ bool hexDecode(const std::string& hex, std::vector<std::uint8_t>* out, std::stri
 }
 
 }  // namespace facelogon
+
