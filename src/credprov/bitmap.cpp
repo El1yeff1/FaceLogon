@@ -11,3 +11,4 @@ HBITMAP FaceLogonCreateTileBitmap() {
     return static_cast<HBITMAP>(
         LoadImageW(g_instance, MAKEINTRESOURCEW(kTileBitmap), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION));
 }
+
