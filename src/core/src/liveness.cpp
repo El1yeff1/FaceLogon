@@ -745,3 +745,4 @@ std::int64_t scanWatchdogMs(int timeoutSec) {
 }
 
 }  // namespace facelogon
+
