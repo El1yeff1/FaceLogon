@@ -651,6 +651,12 @@ void FaceCredential::OnScanFinished() {
             if (probe.message == "spoof_suspected" || probe.message == "screen_detected" ||
                 probe.message == "planar_motion") {
                 text = L"This looks like a photo or a screen, not a live face. Use your password.";
+            } else if (probe.message == "face_too_close") {
+                text = L"Move slightly back from the camera — click to try again or use your password.";
+            } else if (probe.message == "face_too_far") {
+                text = L"Move slightly closer to the camera — click to try again or use your password.";
+            } else if (probe.message == "screen_flash") {
+                text = L"Sudden screen glare detected — click to try again or use your password.";
             } else if (probe.message == "challenge_failed") {
                 text = L"The head movement did not match what was asked \u2014 click to try again or use your password.";
             } else if (probe.message == "depth_unverified") {

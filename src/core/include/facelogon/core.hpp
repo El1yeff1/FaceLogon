@@ -157,35 +157,40 @@ LivenessResult evaluateLiveness(const Point* points, int count, float frameWidth
 // frames (the edge of a phone, tablet or printed sheet) is a spoof. A
 // high-frequency (moire) check is logged and can be turned on.
 struct LivenessConfig {
-    float realThreshold = 0.80f;
-    int realFrames = 3;
+    float realThreshold = 0.85f;
+    int realFrames = 5;
     float realMean = 0.90f;
-    float realFloor = 0.50f;
+    float realFloor = 0.65f;
+    float minModelScore = 0.75f;
     float spoofThreshold = 0.30f;
     int spoofFrames = 8;
 
     // 0: never ask for a head movement. 1: ask only when the passive checks
     // cannot decide within passiveWindowMs. 2: always ask.
-    int challengeMode = 1;
+    int challengeMode = 2;
     // How long the passive checks get before the head movement is asked for.
     int passiveWindowMs = 1200;
     // Without a challenge, depth must be seen in this many measurements.
     int passiveDepthHits = 2;
-    float challengeTurn = 0.07f;
-    float challengePitch = 0.045f;
+    float challengeTurn = 0.09f;
+    float challengePitch = 0.055f;
     float challengeReturn = 0.06f;
     float challengeWrongWay = 0.15f;
     int challengeTimeMs = 7000;
     bool cameraMirrored = false;
 
     bool requirePlanarity = true;
-    float minParallax = 0.012f;
-    float minNoiseRatio = 1.8f;
-    int minTrackPoints = 20;
+    float minParallax = 0.018f;
+    float minNoiseRatio = 2.2f;
+    int minTrackPoints = 22;
 
     bool rejectScreenFrame = true;
     int screenFrames = 3;
-    float moireLimit = 0.f;  // 0 turns the moire rejection off
+    float moireLimit = 0.35f;  // 0 turns the moire rejection off
+    float maxFaceHeightRatio = 0.62f;
+    float minFaceHeightRatio = 0.14f;
+    float maxFaceAreaRatio = 0.40f;
+    float maxBrightnessJump = 45.f;
 
     // Older landmark-only motion check. Logged, not required by default.
     bool requireMotion = false;
@@ -326,6 +331,9 @@ struct LivenessEvidence {
     int frames = 0;
     int screenFrameHits = 0;
     float moire = 0.f;
+    int tooCloseHits = 0;
+    int tooFarHits = 0;
+    bool brightnessJump = false;
 };
 
 struct LivenessVerdict {
@@ -336,12 +344,35 @@ struct LivenessVerdict {
     bool challenge = false;
     bool depth = false;
     bool screen = false;
+    bool faceSizeOk = true;
     const char* reason = "";
 };
 
 // What the passive phase of a scan should do next.
 enum class PassiveStep { Wait, Pass, NeedChallenge, Fail };
 PassiveStep passiveStep(const LivenessEvidence& evidence, const LivenessConfig& config, std::int64_t sinceFirstFaceMs);
+
+
+float combineAntispoofScores(float v2, float v1se, const LivenessConfig& config);
+
+struct FaceSizeResult {
+    bool ok = true;
+    bool tooClose = false;
+    bool tooFar = false;
+    bool clipped = false;
+    float heightRatio = 0.f;
+    float areaRatio = 0.f;
+};
+
+FaceSizeResult evaluateFaceSize(float faceX, float faceY, float faceW, float faceH,
+                                float frameW, float frameH, const LivenessConfig& config);
+
+struct BrightnessJumpResult {
+    bool jumpDetected = false;
+    float maxDelta = 0.f;
+};
+
+BrightnessJumpResult evaluateBrightnessJump(const std::vector<float>& frameLumas, float maxJump);
 
 LivenessVerdict decideLiveness(const LivenessEvidence& evidence, const LivenessConfig& config);
 

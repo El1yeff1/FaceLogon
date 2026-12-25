@@ -211,6 +211,18 @@ Settings LoadSettings() {
             settings.requireLiveness = liveness != 0;
         }
         DWORD value = 0;
+        if (ReadDword(key, L"LivenessMinModelMilli", &value)) {
+            settings.liveness.minModelScore = static_cast<float>(value) / 1000.f;
+        }
+        if (ReadDword(key, L"LivenessMaxFaceHeightMilli", &value)) {
+            settings.liveness.maxFaceHeightRatio = static_cast<float>(value) / 1000.f;
+        }
+        if (ReadDword(key, L"LivenessMinFaceHeightMilli", &value)) {
+            settings.liveness.minFaceHeightRatio = static_cast<float>(value) / 1000.f;
+        }
+        if (ReadDword(key, L"LivenessBrightnessJump", &value)) {
+            settings.liveness.maxBrightnessJump = static_cast<float>(value);
+        }
         if (ReadDword(key, L"LivenessRealMilli", &value)) {
             settings.liveness.realThreshold = static_cast<float>(value) / 1000.f;
         }

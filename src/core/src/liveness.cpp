@@ -588,6 +588,63 @@ PlanarityResult evaluatePlanarity(const std::vector<Point>& from, const std::vec
     return result;
 }
 
+
+float combineAntispoofScores(float v2, float v1se, const LivenessConfig& config) {
+    const float a = std::isfinite(v2) ? std::clamp(v2, 0.f, 1.f) : 0.f;
+    const float b = std::isfinite(v1se) ? std::clamp(v1se, 0.f, 1.f) : 0.f;
+    const float low = std::min(a, b);
+    if (low < config.minModelScore) {
+        return low;
+    }
+    return (a + b) * 0.5f;
+}
+
+FaceSizeResult evaluateFaceSize(float faceX, float faceY, float faceW, float faceH,
+                                float frameW, float frameH, const LivenessConfig& config) {
+    FaceSizeResult r;
+    if (!(frameW > 1.f) || !(frameH > 1.f) || !(faceW > 1.f) || !(faceH > 1.f)) {
+        r.ok = false;
+        r.tooFar = true;
+        return r;
+    }
+    r.heightRatio = faceH / frameH;
+    r.areaRatio = (faceW * faceH) / (frameW * frameH);
+    const float margin = 4.f;
+    r.clipped = (faceX < margin) || (faceY < margin) ||
+                (faceX + faceW > frameW - margin) || (faceY + faceH > frameH - margin);
+    r.tooClose = (r.heightRatio > config.maxFaceHeightRatio) ||
+                 (r.areaRatio > config.maxFaceAreaRatio) ||
+                 (r.clipped && r.heightRatio > config.maxFaceHeightRatio * 0.85f);
+    r.tooFar = r.heightRatio < config.minFaceHeightRatio;
+    r.ok = !r.tooClose && !r.tooFar;
+    return r;
+}
+
+BrightnessJumpResult evaluateBrightnessJump(const std::vector<float>& frameLumas, float maxJump) {
+    BrightnessJumpResult r;
+    if (frameLumas.size() < 4 || !(maxJump > 0.f)) {
+        return r;
+    }
+    float baseline = frameLumas.front();
+    for (std::size_t i = 1; i < frameLumas.size(); ++i) {
+        const float cur = frameLumas[i];
+        if (!std::isfinite(cur)) {
+            continue;
+        }
+        const float delta = cur - baseline;
+        if (delta > r.maxDelta) {
+            r.maxDelta = delta;
+        }
+        if (delta >= maxJump) {
+            r.jumpDetected = true;
+        }
+        if (i < 3) {
+            baseline = std::min(baseline, cur);
+        }
+    }
+    return r;
+}
+
 PassiveStep passiveStep(const LivenessEvidence& evidence, const LivenessConfig& config, std::int64_t sinceFirstFaceMs) {
     if (evidence.passive.spoofed(config)) {
         return PassiveStep::Fail;
@@ -631,13 +688,24 @@ LivenessVerdict decideLiveness(const LivenessEvidence& evidence, const LivenessC
     verdict.screen = (config.rejectScreenFrame && evidence.screenFrameHits >= std::max(1, config.screenFrames)) ||
                      (config.moireLimit > 0.f && evidence.moire >= config.moireLimit);
     verdict.motion = !config.requireMotion || evidence.motion.passed;
-    verdict.passed = verdict.passive && !verdict.spoof && verdict.challenge && verdict.depth && !verdict.screen && verdict.motion;
+    const bool tooClose = evidence.frames > 0 && evidence.tooCloseHits * 2 >= evidence.frames;
+    const bool tooFar = evidence.frames > 0 && evidence.tooFarHits * 2 >= evidence.frames;
+    verdict.faceSizeOk = !tooClose && !tooFar;
+    const bool flashFail = evidence.brightnessJump && !evidence.challengePassed;
+    verdict.passed = verdict.passive && !verdict.spoof && verdict.challenge && verdict.depth && !verdict.screen &&
+                     verdict.motion && verdict.faceSizeOk && !flashFail;
     if (verdict.passed) {
         verdict.reason = "";
+    } else if (tooClose) {
+        verdict.reason = "face_too_close";
+    } else if (tooFar) {
+        verdict.reason = "face_too_far";
     } else if (verdict.spoof || !verdict.passive) {
         verdict.reason = "spoof_suspected";
     } else if (verdict.screen) {
         verdict.reason = "screen_detected";
+    } else if (flashFail) {
+        verdict.reason = "screen_flash";
     } else if (!verdict.challenge) {
         verdict.reason = "challenge_failed";
     } else if (!verdict.depth) {
@@ -717,6 +785,21 @@ LivenessConfig sanitizeLivenessConfig(const LivenessConfig& config) {
     }
     if (!inRange(out.moireLimit, 0.f, 1.f)) {
         out.moireLimit = defaults.moireLimit;
+    }
+    if (!inRange(out.minModelScore, 0.3f, 0.99f)) {
+        out.minModelScore = defaults.minModelScore;
+    }
+    if (!inRange(out.maxFaceHeightRatio, 0.3f, 0.95f)) {
+        out.maxFaceHeightRatio = defaults.maxFaceHeightRatio;
+    }
+    if (!inRange(out.minFaceHeightRatio, 0.05f, 0.5f) || out.minFaceHeightRatio >= out.maxFaceHeightRatio) {
+        out.minFaceHeightRatio = defaults.minFaceHeightRatio;
+    }
+    if (!inRange(out.maxFaceAreaRatio, 0.1f, 0.9f)) {
+        out.maxFaceAreaRatio = defaults.maxFaceAreaRatio;
+    }
+    if (!inRange(out.maxBrightnessJump, 0.f, 200.f)) {
+        out.maxBrightnessJump = defaults.maxBrightnessJump;
     }
     return out;
 }

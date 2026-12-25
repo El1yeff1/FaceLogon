@@ -739,6 +739,18 @@ int RunLiveStream(const HelperOptions& options) {
                 }
                 hdr.embedMs = static_cast<float>(std::chrono::duration<double, std::milli>(Clock::now() - tEmb0).count());
 
+                const auto fsz = facelogon::evaluateFaceSize(
+                    faceRow.at<float>(0, 0), faceRow.at<float>(0, 1),
+                    faceRow.at<float>(0, 2), faceRow.at<float>(0, 3),
+                    static_cast<float>(frame.cols), static_cast<float>(frame.rows), options.liveness);
+                hdr.faceHeightRatio = fsz.heightRatio;
+                if (fsz.tooClose) {
+                    hdr.flags |= facelogon::win::kLiveFlagFaceTooClose;
+                }
+                if (fsz.tooFar) {
+                    hdr.flags |= facelogon::win::kLiveFlagFaceTooFar;
+                }
+
                 if (liveness && liveness->modelsReady()) {
                     const auto tLive0 = Clock::now();
                     float v2 = 0.f;
@@ -746,6 +758,25 @@ int RunLiveStream(const HelperOptions& options) {
                     hdr.livenessCombined = liveness->passiveScore(frame, faceRow, &v2, &v1se);
                     hdr.livenessV2 = v2;
                     hdr.livenessV1se = v1se;
+                    const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+                    liveness->addFrame(frame, faceRow, nowMs);
+                    hdr.parallax = liveness->lastParallax();
+                    hdr.moire = liveness->lastMoire();
+                    if (liveness->depthVerified()) {
+                        hdr.flags |= facelogon::win::kLiveFlagDepthVerified;
+                        if (liveness->depthPlanar()) {
+                            hdr.flags |= facelogon::win::kLiveFlagDepthPlanar;
+                        }
+                    }
+                    if (liveness->screenFrameHits() >= options.liveness.screenFrames) {
+                        hdr.flags |= facelogon::win::kLiveFlagScreenFrame;
+                    }
+                    if (options.liveness.moireLimit > 0.f && hdr.moire >= options.liveness.moireLimit) {
+                        hdr.flags |= facelogon::win::kLiveFlagMoireHigh;
+                    }
+                    if (liveness->brightnessJumpDetected()) {
+                        hdr.flags |= facelogon::win::kLiveFlagBrightnessJump;
+                    }
                     hdr.livenessMs = static_cast<float>(std::chrono::duration<double, std::milli>(Clock::now() - tLive0).count());
                 }
             }

@@ -441,7 +441,7 @@ void testMotionCheck() {
 void testPassiveAndVerdict() {
     facelogon::LivenessConfig config;
     facelogon::PassiveTracker live;
-    for (float score : {0.9f, 0.95f, 0.92f}) {
+    for (float score : {0.9f, 0.95f, 0.92f, 0.94f, 0.91f}) {
         live.add(score, config);
     }
     CHECK(live.passed(config));
@@ -473,10 +473,10 @@ void testPassiveAndVerdict() {
     }
     CHECK(!dipped.passed(config));
     facelogon::PassiveTracker lowMean;
-    for (float score : {0.82f, 0.85f, 0.83f, 0.86f}) {
+    for (float score : {0.86f, 0.87f, 0.86f, 0.88f, 0.87f}) {
         lowMean.add(score, config);
     }
-    CHECK(lowMean.bestRealStreak == 4);
+    CHECK(lowMean.bestRealStreak == 5);
     CHECK(!lowMean.passed(config));
 
     facelogon::LivenessEvidence good;
@@ -510,10 +510,10 @@ void testPassiveAndVerdict() {
     CHECK(std::string(facelogon::decideLiveness(fake, config).reason) == "spoof_suspected");
     auto moire = good;
     moire.moire = 0.9f;
-    CHECK(facelogon::decideLiveness(moire, config).passed);
-    facelogon::LivenessConfig moireOn = config;
-    moireOn.moireLimit = 0.5f;
-    CHECK(!facelogon::decideLiveness(moire, moireOn).passed);
+    CHECK(!facelogon::decideLiveness(moire, config).passed);
+    facelogon::LivenessConfig moireOff = config;
+    moireOff.moireLimit = 0.f;
+    CHECK(facelogon::decideLiveness(moire, moireOff).passed);
     facelogon::LivenessConfig relaxed = config;
     relaxed.challengeMode = 0;
     relaxed.requirePlanarity = false;
@@ -538,12 +538,12 @@ void testPassiveAndVerdict() {
     CHECK(fixed.minParallax == defaults.minParallax);
     CHECK(fixed.minTrackPoints == defaults.minTrackPoints);
     CHECK(fixed.screenFrames == defaults.screenFrames);
-    CHECK(defaults.challengeMode == 1 && defaults.requirePlanarity && defaults.rejectScreenFrame);
+    CHECK(defaults.challengeMode == 2 && defaults.requirePlanarity && defaults.rejectScreenFrame);
     facelogon::LivenessConfig badMode;
     badMode.challengeMode = 7;
     badMode.passiveWindowMs = 50;
     badMode.passiveDepthHits = 0;
-    CHECK(facelogon::sanitizeLivenessConfig(badMode).challengeMode == 1);
+    CHECK(facelogon::sanitizeLivenessConfig(badMode).challengeMode == 2);
     CHECK(facelogon::sanitizeLivenessConfig(badMode).passiveWindowMs == defaults.passiveWindowMs);
     CHECK(facelogon::sanitizeLivenessConfig(badMode).passiveDepthHits == defaults.passiveDepthHits);
     CHECK(defaults.realMean >= 0.9f);
@@ -927,8 +927,9 @@ facelogon::LivenessEvidence passiveEvidence(float score, int frames, bool depthV
 
 void testPassiveFirst() {
     using facelogon::PassiveStep;
-    const facelogon::LivenessConfig config;
-    CHECK(config.challengeMode == 1);
+    facelogon::LivenessConfig config;
+    CHECK(config.challengeMode == 2);
+    config.challengeMode = 1;
 
     // A live face that moved a little: passes without any prompt.
     auto live = passiveEvidence(0.998f, 12, true, false, 2);
@@ -1127,7 +1128,7 @@ void testProductFilesAgree() {
     const std::string readme = readFile(root / "README.md");
     CHECK(header.find(FACELOGON_CLSID_STRING) != std::string::npos);
     CHECK(header.find(FACELOGON_VERSION_STR) != std::string::npos);
-    CHECK(std::string(FACELOGON_VERSION_STR) == "1.1.0");
+    CHECK(std::string(FACELOGON_VERSION_STR) == "1.2.0");
     CHECK(std::string(FACELOGON_NAME) == "FaceLogon");
     for (const std::string& text : {install, uninstall, nsi, readme}) {
         CHECK(text.find(FACELOGON_CLSID_STRING) != std::string::npos);
@@ -1203,6 +1204,71 @@ void testSidLimits() {
     CHECK(!facelogon::isSafeSid("S-1-" + std::string(181, '1')));
 }
 
+
+void testAntiSpoofV12() {
+    const facelogon::LivenessConfig cfg;
+    CHECK(cfg.challengeMode == 2);
+    CHECK(cfg.realFrames == 5);
+    CHECK(cfg.realThreshold >= 0.85f);
+    CHECK(cfg.minModelScore >= 0.75f);
+    CHECK(cfg.moireLimit > 0.f);
+
+    // Dual-model consensus: both V2 and V1SE must pass minModelScore individually.
+    CHECK(facelogon::combineAntispoofScores(0.95f, 0.92f, cfg) > 0.90f);
+    CHECK(facelogon::combineAntispoofScores(0.99f, 0.60f, cfg) <= 0.60f);
+    CHECK(facelogon::combineAntispoofScores(0.55f, 0.98f, cfg) <= 0.55f);
+
+    // Face size / distance bounds: blocks close-up phone filling the frame.
+    const auto normal = facelogon::evaluateFaceSize(200.f, 120.f, 180.f, 200.f, 640.f, 480.f, cfg);
+    CHECK(normal.ok && !normal.tooClose && !normal.tooFar);
+
+    const auto phoneClose = facelogon::evaluateFaceSize(90.f, 40.f, 360.f, 360.f, 640.f, 480.f, cfg);
+    CHECK(!phoneClose.ok && phoneClose.tooClose);
+
+    const auto clipped = facelogon::evaluateFaceSize(1.f, 20.f, 280.f, 270.f, 640.f, 480.f, cfg);
+    CHECK(!clipped.ok && clipped.tooClose && clipped.clipped);
+
+    const auto tooFar = facelogon::evaluateFaceSize(290.f, 210.f, 40.f, 45.f, 640.f, 480.f, cfg);
+    CHECK(!tooFar.ok && tooFar.tooFar);
+
+    // Sudden screen illumination jump.
+    const auto steady = facelogon::evaluateBrightnessJump({100.f, 102.f, 101.f, 104.f, 103.f}, cfg.maxBrightnessJump);
+    CHECK(!steady.jumpDetected);
+    const auto flash = facelogon::evaluateBrightnessJump({80.f, 82.f, 81.f, 140.f, 145.f}, cfg.maxBrightnessJump);
+    CHECK(flash.jumpDetected && flash.maxDelta >= 55.f);
+
+    // Verdict enforcement: close-up face rejected even if passive + challenge passed.
+    facelogon::LivenessEvidence ev;
+    for (int i = 0; i < 6; ++i) {
+        ev.passive.add(0.95f, cfg);
+    }
+    ev.challengeUsed = true;
+    ev.challengePassed = true;
+    ev.planarity.verified = true;
+    ev.planarity.planar = false;
+    ev.depthHits = 2;
+    ev.frames = 10;
+    CHECK(facelogon::decideLiveness(ev, cfg).passed);
+
+    auto closeEv = ev;
+    closeEv.tooCloseHits = 6;
+    const auto closeVerdict = facelogon::decideLiveness(closeEv, cfg);
+    CHECK(!closeVerdict.passed && !closeVerdict.faceSizeOk);
+    CHECK(std::string(closeVerdict.reason) == "face_too_close");
+
+    auto moireEv = ev;
+    moireEv.moire = 0.42f;
+    CHECK(!facelogon::decideLiveness(moireEv, cfg).passed);
+    CHECK(std::string(facelogon::decideLiveness(moireEv, cfg).reason) == "screen_detected");
+
+    // Without active challenge, default v1.2.0 config MUST NOT pass.
+    auto noChal = ev;
+    noChal.challengeUsed = false;
+    noChal.challengePassed = false;
+    CHECK(!facelogon::decideLiveness(noChal, cfg).passed);
+    CHECK(std::string(facelogon::decideLiveness(noChal, cfg).reason) == "challenge_failed");
+}
+
 }  // namespace
 
 int main() {
@@ -1226,6 +1292,7 @@ int main() {
     testUtfEdgeCases();
     testHexEdgeCases();
     testSidLimits();
+    testAntiSpoofV12();
     std::cout << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;
 }

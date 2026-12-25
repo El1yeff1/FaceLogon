@@ -34,6 +34,12 @@ public:
     bool challengeStarted() const { return tracker_ != nullptr; }
     facelogon::Challenge challenge() const { return challenge_; }
     std::wstring summary() const;
+    float lastParallax() const { return evidence_.planarity.parallax; }
+    bool depthVerified() const { return evidence_.planarity.verified; }
+    bool depthPlanar() const { return evidence_.planarity.planar; }
+    float lastMoire() const { return evidence_.moire; }
+    int screenFrameHits() const { return evidence_.screenFrameHits; }
+    bool brightnessJumpDetected() const { return evidence_.brightnessJump; }
 
 private:
     float PassiveScore(const cv::Mat& frame, const cv::Mat& faceRow, float* v2, float* v1se);
@@ -54,6 +60,7 @@ private:
 
     facelogon::LivenessEvidence evidence_;
     std::vector<facelogon::Landmarks5> marks_;
+    std::vector<float> frameLumas_;
     double moireSum_ = 0.0;
     int moireFrames_ = 0;
 

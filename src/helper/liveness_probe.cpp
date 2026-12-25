@@ -299,8 +299,8 @@ float LivenessProbe::PassiveScore(const cv::Mat& frame, const cv::Mat& faceRow, 
     if (!modelsReady()) {
         return 0.f;
     }
-    // Same fusion as the reference code: average the two predictions.
-    return (*v2 + *v1se) * 0.5f;
+    // Both anti-spoofing models must independently exceed minModelScore.
+    return facelogon::combineAntispoofScores(*v2, *v1se, config_);
 }
 
 void LivenessProbe::StartTracking(const cv::Mat& gray, const cv::Rect& face, float eyeDistance) {
@@ -398,6 +398,17 @@ void LivenessProbe::addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::
         firstFaceMs_ = timeMs;
     }
     lastMs_ = timeMs;
+    const auto faceSize = facelogon::evaluateFaceSize(
+        faceRow.at<float>(0, 0), faceRow.at<float>(0, 1),
+        faceRow.at<float>(0, 2), faceRow.at<float>(0, 3),
+        static_cast<float>(frame.cols), static_cast<float>(frame.rows), config_);
+    if (faceSize.tooClose) {
+        ++evidence_.tooCloseHits;
+    }
+    if (faceSize.tooFar) {
+        ++evidence_.tooFarHits;
+    }
+
     float v2 = 0.f;
     float v1se = 0.f;
     const float real = PassiveScore(frame, faceRow, &v2, &v1se);
@@ -409,6 +420,13 @@ void LivenessProbe::addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::
     // depth numbers are relative to the eye distance, so scale drops out.
     cv::Mat gray;
     cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
+    if (frameLumas_.size() < 60) {
+        frameLumas_.push_back(static_cast<float>(cv::mean(gray)[0]));
+        const auto jump = facelogon::evaluateBrightnessJump(frameLumas_, config_.maxBrightnessJump);
+        if (jump.jumpDetected) {
+            evidence_.brightnessJump = true;
+        }
+    }
     float shrink = 1.f;
     if (gray.cols > 640) {
         shrink = 640.f / static_cast<float>(gray.cols);

@@ -455,6 +455,12 @@ void PaintLiveWindow(LiveState* st, HDC hdc) {
         const bool livenessReady = (hdr.flags & facelogon::win::kLiveFlagLivenessReady) != 0;
         const bool lowLight = (hdr.flags & facelogon::win::kLiveFlagLowLight) != 0;
         const bool poseValid = (hdr.flags & facelogon::win::kLiveFlagPoseValid) != 0;
+        const bool faceTooClose = (hdr.flags & facelogon::win::kLiveFlagFaceTooClose) != 0;
+        const bool faceTooFar = (hdr.flags & facelogon::win::kLiveFlagFaceTooFar) != 0;
+        const bool depthVerified = (hdr.flags & facelogon::win::kLiveFlagDepthVerified) != 0;
+        const bool depthPlanar = (hdr.flags & facelogon::win::kLiveFlagDepthPlanar) != 0;
+        const bool screenFlag = ((hdr.flags & facelogon::win::kLiveFlagScreenFrame) != 0) ||
+                                ((hdr.flags & facelogon::win::kLiveFlagMoireHigh) != 0);
 
         // Compute match vs reference embeddings
         bool hasRef = !refs.empty();
@@ -474,7 +480,9 @@ void PaintLiveWindow(LiveState* st, HDC hdc) {
         }
 
         const float liveThreshold = st->settings.liveness.realThreshold;
-        const bool livenessPass = !livenessReady || (hdr.livenessCombined >= liveThreshold);
+        const float minModelFloor = st->settings.liveness.minModelScore;
+        const bool bothModelsPass = (hdr.livenessV2 >= minModelFloor) && (hdr.livenessV1se >= minModelFloor);
+        const bool livenessPass = !livenessReady || (bothModelsPass && hdr.livenessCombined >= liveThreshold && !screenFlag && !depthPlanar);
         const bool wouldUnlock = faceDetected && hasRef && isMatch && livenessPass;
 
         // Smooth bar transitions
@@ -492,10 +500,26 @@ void PaintLiveWindow(LiveState* st, HDC hdc) {
             verdictTitle = L"INITIALIZING";
             verdictSub = statusText.empty() ? L"Starting camera and ONNX models..." : statusText;
         } else if (faceDetected) {
-            if (livenessReady && !livenessPass) {
+            if (faceTooClose) {
+                accent = Gdiplus::Color(255, 244, 63, 94);  // rose
+                verdictTitle = L"TOO CLOSE";
+                verdictSub = L"Move back from camera (face " + FormatPct(hdr.faceHeightRatio) + L" of frame)";
+            } else if (faceTooFar) {
+                accent = Gdiplus::Color(255, 245, 158, 11);  // amber
+                verdictTitle = L"TOO FAR";
+                verdictSub = L"Move closer to camera for anti-spoof check";
+            } else if (screenFlag) {
+                accent = Gdiplus::Color(255, 244, 63, 94);
+                verdictTitle = L"SCREEN DETECTED";
+                verdictSub = L"Phone bezel or moire pattern detected";
+            } else if (depthVerified && depthPlanar) {
+                accent = Gdiplus::Color(255, 244, 63, 94);
+                verdictTitle = L"FLAT / PLANAR";
+                verdictSub = L"2D plane motion detected (no 3D head parallax)";
+            } else if (livenessReady && !livenessPass) {
                 accent = Gdiplus::Color(255, 245, 158, 11);  // amber
                 verdictTitle = L"LOW LIVENESS";
-                verdictSub = L"Anti-spoof score below " + FormatPct(liveThreshold);
+                verdictSub = L"Needs V2 & V1SE >= " + FormatPct(minModelFloor) + L", avg >= " + FormatPct(liveThreshold);
             } else if (!hasRef) {
                 accent = Gdiplus::Color(255, 56, 189, 248);  // cyan
                 verdictTitle = L"FACE MAPPED";
@@ -837,9 +861,9 @@ void PaintLiveWindow(LiveState* st, HDC hdc) {
 
             std::wstring poseStr = L"Head pose: —";
             if (faceDetected && poseValid) {
-                const bool frontal = std::fabs(hdr.yaw) <= 0.18f;
+                const std::wstring distTag = faceTooClose ? L"TOO CLOSE" : (faceTooFar ? L"TOO FAR" : L"OK");
                 poseStr = L"Yaw " + FormatFloat(hdr.yaw, 2) + L"  •  Pitch " + FormatFloat(hdr.pitch, 2) +
-                          (frontal ? L"  •  Frontal" : L"  •  Turned");
+                          L"  •  Size " + FormatPct(hdr.faceHeightRatio) + L" (" + distTag + L")";
             }
             g.DrawString(poseStr.c_str(), -1, &fSmall, Gdiplus::PointF(px + cardPad, cy + (compact ? 43.f : 50.f) * s), &txtMuted);
             cy += hDetect + cardGap;
@@ -867,8 +891,8 @@ void PaintLiveWindow(LiveState* st, HDC hdc) {
             }
             g.DrawString(subLive.c_str(), -1, &fSmall, Gdiplus::PointF(px + cardPad, cy + (compact ? 45.f : 50.f) * s), &txtPrimary);
             if (!compact) {
-                const std::wstring thrNote = L"Threshold: " + FormatPct(liveThreshold) + L"  •  " +
-                                             (faceDetected && livenessReady ? (livenessPass ? L"Live face" : L"Below live threshold") : L"Waiting");
+                std::wstring depthTxt = depthVerified ? (depthPlanar ? L"Planar" : (L"3D " + FormatFloat(hdr.parallax, 3))) : L"Turn for 3D";
+                const std::wstring thrNote = L"Parallax: " + depthTxt + L"  •  Moire: " + FormatFloat(hdr.moire, 2) + L"  •  Challenge: On";
                 g.DrawString(thrNote.c_str(), -1, &fSmall, Gdiplus::PointF(px + cardPad, cy + 69.f * s), &txtMuted);
             }
             cy += hLive + cardGap;
