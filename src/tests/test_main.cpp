@@ -1192,6 +1192,17 @@ void testHexEdgeCases() {
     CHECK(!facelogon::hexDecode("00", nullptr, &error));
 }
 
+void testSidLimits() {
+    CHECK(facelogon::isSafeSid("S-1-5-18"));
+    CHECK(!facelogon::isSafeSid(""));
+    CHECK(!facelogon::isSafeSid("S-1-5--18"));
+    CHECK(!facelogon::isSafeSid("S-1-5-18-"));
+    CHECK(!facelogon::isSafeSid("s-1-5-18"));
+    CHECK(!facelogon::isSafeSid("S-1-5-21\\..\\x"));
+    CHECK(facelogon::isSafeSid("S-1-" + std::string(180, '1')));
+    CHECK(!facelogon::isSafeSid("S-1-" + std::string(181, '1')));
+}
+
 }  // namespace
 
 int main() {
@@ -1214,6 +1225,7 @@ int main() {
     testProductFilesAgree();
     testUtfEdgeCases();
     testHexEdgeCases();
+    testSidLimits();
     std::cout << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;
 }
