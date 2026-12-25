@@ -1152,6 +1152,27 @@ void testProductFilesAgree() {
     CHECK(readme.find("WinRE") != std::string::npos || readme.find("Windows Recovery") != std::string::npos);
 }
 
+void testUtfEdgeCases() {
+    std::string utf8;
+    std::u16string utf16;
+    std::string error;
+
+    // Characters outside the BMP survive a round trip as a surrogate pair.
+    CHECK(facelogon::utf8FromUtf16(u"\U0001F600", &utf8, &error));
+    CHECK(utf8 == "\xF0\x9F\x98\x80");
+    CHECK(facelogon::utf16FromUtf8(utf8, &utf16, &error));
+    CHECK(utf16 == u"\U0001F600");
+
+    // Unpaired surrogates, encoded surrogates, overlong and truncated input fail.
+    CHECK(!facelogon::utf8FromUtf16(std::u16string(1, char16_t(0xD800)), &utf8, &error));
+    CHECK(utf8.empty());
+    CHECK(!facelogon::utf8FromUtf16(std::u16string(1, char16_t(0xDC00)), &utf8, &error));
+    CHECK(!facelogon::utf16FromUtf8("\xED\xA0\x80", &utf16, &error));
+    CHECK(!facelogon::utf16FromUtf8("\xC0\xAF", &utf16, &error));
+    CHECK(!facelogon::utf16FromUtf8("\xE2\x82", &utf16, &error));
+    CHECK(utf16.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -1172,6 +1193,7 @@ int main() {
     testFaceSamples();
     testLivenessResultFields();
     testProductFilesAgree();
+    testUtfEdgeCases();
     std::cout << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;
 }
