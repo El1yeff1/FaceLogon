@@ -1173,6 +1173,25 @@ void testUtfEdgeCases() {
     CHECK(utf16.empty());
 }
 
+void testHexEdgeCases() {
+    std::vector<std::uint8_t> bytes;
+    for (int i = 0; i < 256; ++i) {
+        bytes.push_back(static_cast<std::uint8_t>(i));
+    }
+    const std::string hex = facelogon::hexEncode(bytes.data(), bytes.size());
+    CHECK(hex.size() == 512);
+
+    std::vector<std::uint8_t> decoded;
+    std::string error;
+    CHECK(facelogon::hexDecode(hex, &decoded, &error));
+    CHECK(decoded == bytes);
+    CHECK(facelogon::hexDecode("ABff", &decoded, &error));
+    CHECK(decoded.size() == 2 && decoded[0] == 0xAB && decoded[1] == 0xFF);
+    CHECK(facelogon::hexDecode("", &decoded, &error));
+    CHECK(decoded.empty());
+    CHECK(!facelogon::hexDecode("00", nullptr, &error));
+}
+
 }  // namespace
 
 int main() {
@@ -1194,6 +1213,7 @@ int main() {
     testLivenessResultFields();
     testProductFilesAgree();
     testUtfEdgeCases();
+    testHexEdgeCases();
     std::cout << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;
 }
