@@ -1,14 +1,14 @@
-; FaceLogon 1.0.0 x64 installer.
+; FaceLogon 1.1.0 x64 installer.
 ; Builds the Apps & Features entry and never registers a Credential Provider Filter.
 
 Unicode True
 ManifestDPIAware true
-SetCompressor /SOLID lzma
+SetCompressor zlib
 
 !define FACELOGON_NAME "FaceLogon"
-!define FACELOGON_VERSION "1.0.0"
+!define FACELOGON_VERSION "1.1.0"
 !define FACELOGON_CLSID "{4E3B5415-FC12-4650-8388-18F321682AC9}"
-!define FACELOGON_PUBLISHER "Nuran Eliyev"
+!define FACELOGON_PUBLISHER "FaceLogon"
 
 !include "MUI2.nsh"
 !include "x64.nsh"
@@ -17,7 +17,7 @@ SetCompressor /SOLID lzma
 !include "FileFunc.nsh"
 
 Name "${FACELOGON_NAME}"
-OutFile "..\release\FaceLogon-1.0.0-x64-setup.exe"
+OutFile "..\release\FaceLogon-1.1.0-x64-setup.exe"
 InstallDir "$PROGRAMFILES64\FaceLogon"
 InstallDirRegKey HKLM "SOFTWARE\FaceLogon" "InstallDir"
 RequestExecutionLevel admin
@@ -42,14 +42,17 @@ ShowUninstDetails show
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-VIProductVersion "1.0.0.0"
-VIFileVersion "1.0.0.0"
+VIProductVersion "1.1.0.0"
+VIFileVersion "1.1.0.0"
 VIAddVersionKey "ProductName" "${FACELOGON_NAME}"
 VIAddVersionKey "FileDescription" "FaceLogon Setup"
 VIAddVersionKey "FileVersion" "${FACELOGON_VERSION}"
 VIAddVersionKey "ProductVersion" "${FACELOGON_VERSION}"
 VIAddVersionKey "CompanyName" "${FACELOGON_PUBLISHER}"
 VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Nuran Eliyev"
+VIAddVersionKey "InternalName" "FaceLogon-1.1.0-x64-setup.exe"
+VIAddVersionKey "OriginalFilename" "FaceLogon-1.1.0-x64-setup.exe"
+VIAddVersionKey "Comments" "FaceLogon Windows face unlock installer"
 
 Function .onInit
     SetRegView 64
@@ -88,7 +91,10 @@ Section "Install" SecInstall
     SetOutPath "$INSTDIR"
 
     nsExec::ExecToLog 'icacls "$INSTDIR" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX'
-    nsExec::ExecToLog 'cmd /c if not exist "%ProgramData%\FaceLogon\users" mkdir "%ProgramData%\FaceLogon\users" "%ProgramData%\FaceLogon\logs" "%ProgramData%\FaceLogon\public"'
+    ReadEnvStr $0 PROGRAMDATA
+    CreateDirectory "$0\FaceLogon\users"
+    CreateDirectory "$0\FaceLogon\logs"
+    CreateDirectory "$0\FaceLogon\public"
     nsExec::ExecToLog 'icacls "%ProgramData%\FaceLogon" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(X)'
     nsExec::ExecToLog 'icacls "%ProgramData%\FaceLogon\users" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F'
     nsExec::ExecToLog 'icacls "%ProgramData%\FaceLogon\logs" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F'

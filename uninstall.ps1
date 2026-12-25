@@ -1,4 +1,4 @@
-# FaceLogon 1.0.0 fallback uninstaller.
+# FaceLogon 1.1.0 fallback uninstaller.
 # Requires an elevated PowerShell. Removes the Credential Providers registration,
 # the COM CLSID, enrolled faces, and LSA sign-in secrets.
 # Pass -KeepData to leave faces and secrets in place.
@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $Product = 'FaceLogon'
-$Version = '1.0.0'
+$Version = '1.1.0'
 $Clsid = '{4E3B5415-FC12-4650-8388-18F321682AC9}'
 $CpKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\$Clsid"
 $ComKey = "HKLM:\SOFTWARE\Classes\CLSID\$Clsid"

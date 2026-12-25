@@ -1,11 +1,11 @@
-# FaceLogon 1.0.0
+# FaceLogon 1.1.0
 # One command on Windows 10/11 x64 with Visual Studio 2022 Build Tools:
 #   powershell -ExecutionPolicy Bypass -File .\build.ps1
-# Produces dist\ and release\FaceLogon-1.0.0-x64-setup.exe
+# Produces dist\ and release\FaceLogon-1.1.0-x64-setup.exe
 
 $ErrorActionPreference = 'Stop'
 $Product = 'FaceLogon'
-$Version = '1.0.0'
+$Version = '1.1.0'
 $Root = $PSScriptRoot
 $Deps = Join-Path $Root 'deps'
 $Build = Join-Path $Root 'build'
@@ -216,8 +216,8 @@ if (-not (Test-Path $makensis)) {
 if (-not (Test-Path $makensis)) { throw "makensis.exe was not found after extracting NSIS." }
 & $makensis (Join-Path $Root 'installer\FaceLogon.nsi')
 if ($LASTEXITCODE -ne 0) { throw "NSIS failed. dist\ is still usable with install.ps1." }
-$setup = Join-Path $Release 'FaceLogon-1.0.0-x64-setup.exe'
+$setup = Join-Path $Release 'FaceLogon-1.1.0-x64-setup.exe'
 if (-not (Test-Path $setup)) { throw "Installer was not written to $setup" }
-Compress-Archive -Path (Join-Path $Dist '*') -DestinationPath (Join-Path $Release 'FaceLogon-1.0.0-x64.zip') -Force
+Compress-Archive -Path (Join-Path $Dist '*') -DestinationPath (Join-Path $Release 'FaceLogon-1.1.0-x64.zip') -Force
 Write-Host "Installer: $setup"
 Write-Host "Portable folder: $Dist"

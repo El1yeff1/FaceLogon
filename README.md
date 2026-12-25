@@ -31,6 +31,7 @@ FaceLogon adds a **Face unlock** tile to the Windows 10 and 11 sign-in and lock 
 - **A head movement only when needed**: if the quick checks cannot decide, the tile asks you to turn left, right or up.
 - **10 second scan limit**: the camera turns off after 10 seconds without a match. Click the tile to try again.
 - **Up to 3 face samples** per account, for example with and without glasses.
+- **Live face map**: real-time webcam view in the FaceLogon app showing the YuNet face box, animated 5-point landmarks, head pose, MiniFASNet V2 + V1SE anti-spoofing scores, and live SFace similarity/L2 distance against your enrolled or pinned face.
 - **Scan animation**: a small panel slides down from the top of the screen while the scan runs and shows a check or a cross.
 - **Your password always works**: FaceLogon never hides the password or PIN tiles.
 - **Protected storage**: the Windows password is kept as an LSA secret that only SYSTEM can read. Face data is readable only by SYSTEM and administrators.
@@ -71,7 +72,7 @@ flowchart LR
 
 ## Install
 
-1. Download **FaceLogon-1.0.0-x64-setup.exe** from the [latest release](https://github.com/El1yeff1/FaceLogon/releases/latest).
+1. Download **FaceLogon-1.1.0-x64-setup.exe** from the [latest release](https://github.com/El1yeff1/FaceLogon/releases/latest).
 2. Run it and approve the administrator prompt.
 3. Open **FaceLogon** from the Start menu (setup can open it for you).
 4. Type your Windows password and click **Enroll face**. Look at the camera for a few seconds.
@@ -86,6 +87,7 @@ For a Microsoft account, type the account password, not the PIN. A passwordless 
 
 In the FaceLogon window:
 
+- **Live face map** opens a resizable real-time diagnostic window showing the webcam feed, YuNet bounding box and 5 landmarks, MiniFASNet V2 & V1SE anti-spoofing scores, and live SFace match score and L2 distance.
 - **Test recognition** runs a scan and shows the match score and the liveness result, with the same scan animation as the sign-in screen.
 - **Add face sample** stores another sample (up to 3). **Clear extra samples** keeps only the first one.
 - **Update password** replaces the stored password after you change your Windows password.
@@ -174,8 +176,8 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 The script downloads OpenCV 4.10.0, the ONNX models (checked by SHA-256) and NSIS 3.10, builds and runs the unit tests, builds the Release binaries, and writes:
 
-- `release\FaceLogon-1.0.0-x64-setup.exe`, the installer
-- `release\FaceLogon-1.0.0-x64.zip`, a portable copy that installs with `install.ps1` from an elevated PowerShell
+- `release\FaceLogon-1.1.0-x64-setup.exe`, the installer
+- `release\FaceLogon-1.1.0-x64.zip`, a portable copy that installs with `install.ps1` from an elevated PowerShell
 
 The credential provider and the enrollment app link the static C runtime and only Windows libraries, so nothing heavy is loaded into the sign-in screen. All camera and OpenCV work runs in `FaceLogonHelper.exe`.
 

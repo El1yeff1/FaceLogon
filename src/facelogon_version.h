@@ -5,11 +5,11 @@
 // exact strings. facelogon_tests checks that they stay in sync.
 
 #define FACELOGON_NAME "FaceLogon"
-#define FACELOGON_COMPANY "Nuran Eliyev"
+#define FACELOGON_COMPANY "FaceLogon"
 #define FACELOGON_COPYRIGHT "Copyright (c) 2026 Nuran Eliyev"
-#define FACELOGON_VERSION_STR "1.0.0"
+#define FACELOGON_VERSION_STR "1.1.0"
 #define FACELOGON_VERSION_MAJOR 1
-#define FACELOGON_VERSION_MINOR 0
+#define FACELOGON_VERSION_MINOR 1
 #define FACELOGON_VERSION_PATCH 0
 
 // {4E3B5415-FC12-4650-8388-18F321682AC9}

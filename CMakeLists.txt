@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(FaceLogon VERSION 1.0.0 LANGUAGES CXX)
+project(FaceLogon VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -31,7 +31,7 @@ function(facelogon_configure_object target sources runtime)
     )
     target_compile_features(${target} PUBLIC cxx_std_17)
     if(MSVC)
-        target_compile_options(${target} PRIVATE /W4 /EHsc /utf-8 /GS)
+        target_compile_options(${target} PRIVATE /W4 /EHsc /utf-8 /GS /guard:cf)
         if(runtime)
             set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "${runtime}")
         endif()
@@ -89,22 +89,24 @@ if(WIN32)
     target_include_directories(FaceLogonCredProv PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_link_libraries(FaceLogonCredProv PRIVATE facelogon_core_mt facelogon_win_mt ${FACELOGON_WIN_LIBS} gdiplus)
     set_property(TARGET FaceLogonCredProv PROPERTY MSVC_RUNTIME_LIBRARY "${FACELOGON_RT_MT}")
-    target_compile_options(FaceLogonCredProv PRIVATE /W4 /EHsc /utf-8 /GS)
+    target_compile_options(FaceLogonCredProv PRIVATE /W4 /EHsc /utf-8 /GS /guard:cf)
     target_compile_definitions(FaceLogonCredProv PRIVATE UNICODE _UNICODE)
     set_target_properties(FaceLogonCredProv PROPERTIES OUTPUT_NAME "FaceLogonCredProv" PREFIX "")
+    target_link_options(FaceLogonCredProv PRIVATE "/DYNAMICBASE" "/NXCOMPAT" "/HIGHENTROPYVA" "/GUARD:CF")
 
     add_executable(FaceLogonEnroll
         src/enroll/main.cpp
         src/enroll/actions.cpp
+        src/enroll/live_map.cpp
         src/win/scan_overlay.cpp
         src/enroll/enroll.rc
     )
     target_include_directories(FaceLogonEnroll PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_link_libraries(FaceLogonEnroll PRIVATE facelogon_core_mt facelogon_win_mt ${FACELOGON_WIN_LIBS} gdiplus)
     set_property(TARGET FaceLogonEnroll PROPERTY MSVC_RUNTIME_LIBRARY "${FACELOGON_RT_MT}")
-    target_compile_options(FaceLogonEnroll PRIVATE /W4 /EHsc /utf-8 /GS)
+    target_compile_options(FaceLogonEnroll PRIVATE /W4 /EHsc /utf-8 /GS /guard:cf)
     target_compile_definitions(FaceLogonEnroll PRIVATE UNICODE _UNICODE)
-    target_link_options(FaceLogonEnroll PRIVATE "/SUBSYSTEM:WINDOWS" "/ENTRY:wWinMainCRTStartup" "/MANIFEST:NO")
+    target_link_options(FaceLogonEnroll PRIVATE "/SUBSYSTEM:WINDOWS" "/ENTRY:wWinMainCRTStartup" "/MANIFEST:NO" "/DYNAMICBASE" "/NXCOMPAT" "/HIGHENTROPYVA" "/GUARD:CF")
 
     option(FACELOGON_BUILD_HELPER "Build the OpenCV face helper" ON)
     if(FACELOGON_BUILD_HELPER)
@@ -142,9 +144,9 @@ if(WIN32)
                 mfuuid
             )
             set_property(TARGET FaceLogonHelper PROPERTY MSVC_RUNTIME_LIBRARY "${FACELOGON_HELPER_RT}")
-            target_compile_options(FaceLogonHelper PRIVATE /W4 /EHsc /utf-8 /GS)
+            target_compile_options(FaceLogonHelper PRIVATE /W4 /EHsc /utf-8 /GS /guard:cf)
             target_compile_definitions(FaceLogonHelper PRIVATE UNICODE _UNICODE)
-            target_link_options(FaceLogonHelper PRIVATE "/SUBSYSTEM:CONSOLE")
+            target_link_options(FaceLogonHelper PRIVATE "/SUBSYSTEM:CONSOLE" "/MANIFEST:NO" "/DYNAMICBASE" "/NXCOMPAT" "/HIGHENTROPYVA" "/GUARD:CF")
         else()
             message(WARNING "OpenCV was not found. FaceLogonHelper will not be built. Pass -DOpenCV_DIR= to the OpenCV build directory.")
         endif()

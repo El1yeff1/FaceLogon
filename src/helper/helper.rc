@@ -1,6 +1,7 @@
 #include <winver.h>
 #include "facelogon_version.h"
 
+1 24 "helper.manifest"
 101 ICON "../../assets/facelogon.ico"
 
 VS_VERSION_INFO VERSIONINFO

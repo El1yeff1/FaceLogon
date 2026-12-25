@@ -1127,7 +1127,7 @@ void testProductFilesAgree() {
     const std::string readme = readFile(root / "README.md");
     CHECK(header.find(FACELOGON_CLSID_STRING) != std::string::npos);
     CHECK(header.find(FACELOGON_VERSION_STR) != std::string::npos);
-    CHECK(std::string(FACELOGON_VERSION_STR) == "1.0.0");
+    CHECK(std::string(FACELOGON_VERSION_STR) == "1.1.0");
     CHECK(std::string(FACELOGON_NAME) == "FaceLogon");
     for (const std::string& text : {install, uninstall, nsi, readme}) {
         CHECK(text.find(FACELOGON_CLSID_STRING) != std::string::npos);
