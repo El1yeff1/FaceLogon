@@ -1,4 +1,4 @@
-; FaceLogon 1.1.0 x64 installer.
+; FaceLogon 1.2.0 x64 installer.
 ; Builds the Apps & Features entry and never registers a Credential Provider Filter.
 
 Unicode True
@@ -6,7 +6,7 @@ ManifestDPIAware true
 SetCompressor zlib
 
 !define FACELOGON_NAME "FaceLogon"
-!define FACELOGON_VERSION "1.1.0"
+!define FACELOGON_VERSION "1.2.0"
 !define FACELOGON_CLSID "{4E3B5415-FC12-4650-8388-18F321682AC9}"
 !define FACELOGON_PUBLISHER "FaceLogon"
 
@@ -17,7 +17,7 @@ SetCompressor zlib
 !include "FileFunc.nsh"
 
 Name "${FACELOGON_NAME}"
-OutFile "..\release\FaceLogon-1.1.0-x64-setup.exe"
+OutFile "..\release\FaceLogon-1.2.0-x64-setup.exe"
 InstallDir "$PROGRAMFILES64\FaceLogon"
 InstallDirRegKey HKLM "SOFTWARE\FaceLogon" "InstallDir"
 RequestExecutionLevel admin
@@ -42,16 +42,16 @@ ShowUninstDetails show
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-VIProductVersion "1.1.0.0"
-VIFileVersion "1.1.0.0"
+VIProductVersion "1.2.0.0"
+VIFileVersion "1.2.0.0"
 VIAddVersionKey "ProductName" "${FACELOGON_NAME}"
 VIAddVersionKey "FileDescription" "FaceLogon Setup"
 VIAddVersionKey "FileVersion" "${FACELOGON_VERSION}"
 VIAddVersionKey "ProductVersion" "${FACELOGON_VERSION}"
 VIAddVersionKey "CompanyName" "${FACELOGON_PUBLISHER}"
 VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Nuran Eliyev"
-VIAddVersionKey "InternalName" "FaceLogon-1.1.0-x64-setup.exe"
-VIAddVersionKey "OriginalFilename" "FaceLogon-1.1.0-x64-setup.exe"
+VIAddVersionKey "InternalName" "FaceLogon-1.2.0-x64-setup.exe"
+VIAddVersionKey "OriginalFilename" "FaceLogon-1.2.0-x64-setup.exe"
 VIAddVersionKey "Comments" "FaceLogon Windows face unlock installer"
 
 Function .onInit

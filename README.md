@@ -27,8 +27,8 @@ FaceLogon adds a **Face unlock** tile to the Windows 10 and 11 sign-in and lock 
 ## Features
 
 - **Face unlock** on the sign-in and lock screens, typically within a couple of seconds.
-- **Anti-photo protection**: two anti-spoofing networks, a depth check on the moving face, and a check for phone and photo edges. A photo or a phone screen held up to the camera is rejected.
-- **A head movement only when needed**: if the quick checks cannot decide, the tile asks you to turn left, right or up.
+- **Multi-layer anti-photo protection (v1.2.0)**: mandatory random active head-turn challenge, dual-model MiniFASNet V2 + V1SE consensus (both models must independently pass), 3D optical-flow parallax check, face distance/size bounds (blocks close-up phone screens filling the frame), phone bezel detection, moiré screen-grid detection, and sudden screen-flash detection.
+- **Fast active head-turn challenge**: on sign-in, the tile asks for a small random head movement (left, right, or up) and verifies 3D parallax — takes ~1.5–2 seconds for a real person and is geometrically impossible for a flat photo or phone screen.
 - **10 second scan limit**: the camera turns off after 10 seconds without a match. Click the tile to try again.
 - **Up to 3 face samples** per account, for example with and without glasses.
 - **Live face map**: real-time webcam view in the FaceLogon app showing the YuNet face box, animated 5-point landmarks, head pose, MiniFASNet V2 + V1SE anti-spoofing scores, and live SFace similarity/L2 distance against your enrolled or pinned face.
@@ -72,7 +72,7 @@ flowchart LR
 
 ## Install
 
-1. Download **FaceLogon-1.1.0-x64-setup.exe** from the [latest release](https://github.com/El1yeff1/FaceLogon/releases/latest).
+1. Download **FaceLogon-1.2.0-x64-setup.exe** from the [latest release](https://github.com/El1yeff1/FaceLogon/releases/latest).
 2. Run it and approve the administrator prompt.
 3. Open **FaceLogon** from the Start menu (setup can open it for you).
 4. Type your Windows password and click **Enroll face**. Look at the camera for a few seconds.
@@ -132,7 +132,7 @@ All values are optional DWORDs under `HKLM\SOFTWARE\FaceLogon`. Missing or out-o
 | `ThresholdMilli` | 363 | Face match threshold (cosine similarity × 1000) |
 | `ScanTimeoutSeconds` | 10 | Longest time one scan may run (3–60) |
 | `RequireLiveness` | 1 | `0` turns off all anti-spoofing checks (not recommended) |
-| `ChallengeMode` | 1 | Head movement: `0` never, `1` only when needed, `2` always |
+| `ChallengeMode` | 2 | Head movement: `0` never, `1` only when needed, `2` always (default in v1.2.0) |
 | `ShowScanAnimation` | 1 | `0` hides the scan animation |
 | `CameraIndex` | 0 | Which camera to use |
 | `CameraMirrored` | 0 | `1` if left and right come out swapped |
@@ -144,12 +144,12 @@ All values are optional DWORDs under `HKLM\SOFTWARE\FaceLogon`. Missing or out-o
 | Value | Default | Meaning |
 | --- | --- | --- |
 | `LivenessRealMeanMilli` | 900 | Average anti-spoofing score the scan needs (× 1000) |
-| `LivenessRealFloorMilli` | 500 | Lowest score any single frame may have |
-| `LivenessRealMilli` / `LivenessRealFrames` | 800 / 3 | Score and run of frames that count as live |
+| `LivenessRealFloorMilli` | 650 | Lowest score any single frame may have (plus `LivenessMinModelMilli` = 750 per model) |
+| `LivenessRealMilli` / `LivenessRealFrames` | 850 / 5 | Score and run of frames that count as live |
 | `LivenessSpoofMilli` / `LivenessSpoofFrames` | 300 / 8 | Score and run of frames that end the scan as a spoof |
 | `LivenessPassiveWindowMs` | 1200 | Time the quick checks get before a head movement is asked for |
 | `LivenessPassiveDepthHits` | 2 | Depth readings needed without a head movement |
-| `LivenessParallaxMilli` / `LivenessNoiseRatioMilli` | 12 / 1800 | Depth check limits |
+| `LivenessParallaxMilli` / `LivenessNoiseRatioMilli` | 18 / 2200 | Depth check limits (plus `LivenessMaxFaceHeightMilli` = 620, `LivenessMoireMilli` = 350) |
 | `LivenessChallengeTimeMs` | 7000 | Time allowed for the head movement |
 | `LivenessScreenFrame` | 1 | `1` rejects a face inside a phone, tablet or photo edge |
 | `TimeoutSec` | 12 | How long enrollment waits for a face |
@@ -176,8 +176,8 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 The script downloads OpenCV 4.10.0, the ONNX models (checked by SHA-256) and NSIS 3.10, builds and runs the unit tests, builds the Release binaries, and writes:
 
-- `release\FaceLogon-1.1.0-x64-setup.exe`, the installer
-- `release\FaceLogon-1.1.0-x64.zip`, a portable copy that installs with `install.ps1` from an elevated PowerShell
+- `release\FaceLogon-1.2.0-x64-setup.exe`, the installer
+- `release\FaceLogon-1.2.0-x64.zip`, a portable copy that installs with `install.ps1` from an elevated PowerShell
 
 The credential provider and the enrollment app link the static C runtime and only Windows libraries, so nothing heavy is loaded into the sign-in screen. All camera and OpenCV work runs in `FaceLogonHelper.exe`.
 

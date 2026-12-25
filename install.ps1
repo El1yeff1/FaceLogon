@@ -1,11 +1,11 @@
-# FaceLogon 1.1.0 fallback installer.
+# FaceLogon 1.2.0 fallback installer.
 # Requires an elevated PowerShell. The normal install path is the setup .exe.
 # This script never registers a Credential Provider Filter, so password and PIN stay available.
 
 $ErrorActionPreference = 'Stop'
 
 $Product = 'FaceLogon'
-$Version = '1.1.0'
+$Version = '1.2.0'
 $Clsid = '{4E3B5415-FC12-4650-8388-18F321682AC9}'
 $CpKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\$Clsid"
 $ComKey = "HKLM:\SOFTWARE\Classes\CLSID\$Clsid"
