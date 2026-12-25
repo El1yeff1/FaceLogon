@@ -12,6 +12,7 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <cstring>
 #include <atomic>
 #include <random>
 #include <thread>
@@ -745,4 +746,134 @@ int RunElevatedWorker(const std::wstring& pipeName) {
     DisconnectNamedPipe(pipe);
     CloseHandle(pipe);
     return response.code == 0 ? 0 : 1;
+}
+
+ActionResult RunLoadEnrolledGallery(const facelogon::win::AccountInfo& account,
+                                    std::vector<std::vector<float>>* embeddings) {
+    ActionResult result;
+    if (!embeddings) {
+        result.message = L"Invalid destination.";
+        return result;
+    }
+    embeddings->clear();
+    if (account.sid.empty()) {
+        result.message = L"Account SID is unavailable.";
+        return result;
+    }
+    if (facelogon::win::IsProcessElevated()) {
+        for (const auto& entry : facelogon::win::LoadGallery(std::vector<std::wstring>{account.sid})) {
+            embeddings->push_back(entry.embedding);
+        }
+        result.ok = !embeddings->empty();
+        result.message = result.ok ? L"Loaded enrolled face." : L"No enrolled face found for this account.";
+        return result;
+    }
+
+    const std::wstring pipe = PipeName();
+    const std::wstring exe = facelogon::win::ThisExePath();
+    const std::wstring params = L"--elevated-gallery "" + pipe + L""";
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NO_CONSOLE;
+    info.lpVerb = L"runas";
+    info.lpFile = exe.c_str();
+    info.lpParameters = params.c_str();
+    info.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&info)) {
+        const DWORD code = GetLastError();
+        result.message = code == ERROR_CANCELLED ? L"Administrator approval was cancelled."
+                                                 : L"Could not ask for administrator approval.";
+        return result;
+    }
+
+    HANDLE client = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 600 && client == INVALID_HANDLE_VALUE; ++attempt) {
+        client = CreateFileW(pipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (client != INVALID_HANDLE_VALUE) {
+            break;
+        }
+        if (WaitForSingleObject(info.hProcess, 0) == WAIT_OBJECT_0) {
+            break;
+        }
+        Sleep(100);
+    }
+    if (client == INVALID_HANDLE_VALUE) {
+        CloseHandle(info.hProcess);
+        result.message = L"Could not connect to elevated helper.";
+        return result;
+    }
+
+    std::vector<std::uint8_t> responseBytes;
+    const bool readOk = ReadFrame(client, &responseBytes);
+    CloseHandle(client);
+    WaitForSingleObject(info.hProcess, 10000);
+    CloseHandle(info.hProcess);
+    if (!readOk || responseBytes.size() < sizeof(std::uint32_t)) {
+        result.message = L"Could not read enrolled face samples.";
+        return result;
+    }
+    std::uint32_t count = 0;
+    std::memcpy(&count, responseBytes.data(), sizeof(count));
+    const std::size_t expectedBytes =
+        sizeof(std::uint32_t) + static_cast<std::size_t>(count) * facelogon::kDefaultEmbeddingDim * sizeof(float);
+    if (count == 0 || count > 32 || responseBytes.size() != expectedBytes) {
+        result.message = L"No enrolled face samples were found.";
+        return result;
+    }
+    const auto* floats = reinterpret_cast<const float*>(responseBytes.data() + sizeof(std::uint32_t));
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const float* base = floats + static_cast<std::size_t>(i) * facelogon::kDefaultEmbeddingDim;
+        embeddings->emplace_back(base, base + facelogon::kDefaultEmbeddingDim);
+    }
+    result.ok = true;
+    result.message = L"Loaded enrolled face.";
+    return result;
+}
+
+int RunElevatedGalleryWorker(const std::wstring& pipeName) {
+    if (!facelogon::win::IsProcessElevated() || pipeName.rfind(L"\\\\.\\pipe\\FaceLogon.", 0) != 0) {
+        return 1;
+    }
+    PSECURITY_DESCRIPTOR security = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;BU)", SDDL_REVISION_1,
+                                                             &security, nullptr)) {
+        return 1;
+    }
+    SECURITY_ATTRIBUTES attributes{};
+    attributes.nLength = sizeof(attributes);
+    attributes.lpSecurityDescriptor = security;
+    HANDLE pipe = CreateNamedPipeW(pipeName.c_str(), PIPE_ACCESS_DUPLEX,
+                                   PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
+                                   1 << 16, 1 << 16, 30000, &attributes);
+    LocalFree(security);
+    if (pipe == INVALID_HANDLE_VALUE) {
+        return 1;
+    }
+    const BOOL connected = ConnectNamedPipe(pipe, nullptr) ? TRUE : (GetLastError() == ERROR_PIPE_CONNECTED);
+    if (!connected) {
+        CloseHandle(pipe);
+        return 1;
+    }
+    std::vector<std::uint8_t> payload;
+    std::wstring clientSid;
+    std::wstring clientError;
+    std::uint32_t count = 0;
+    if (facelogon::win::GetPipeClientSid(pipe, &clientSid, &clientError) && !clientSid.empty()) {
+        const auto entries = facelogon::win::LoadGallery(std::vector<std::wstring>{clientSid});
+        count = static_cast<std::uint32_t>(std::min<std::size_t>(entries.size(), 32));
+        payload.resize(sizeof(std::uint32_t) + static_cast<std::size_t>(count) * facelogon::kDefaultEmbeddingDim * sizeof(float));
+        std::memcpy(payload.data(), &count, sizeof(count));
+        auto* out = reinterpret_cast<float*>(payload.data() + sizeof(std::uint32_t));
+        for (std::uint32_t i = 0; i < count; ++i) {
+            std::copy(entries[i].embedding.begin(), entries[i].embedding.end(),
+                      out + static_cast<std::size_t>(i) * facelogon::kDefaultEmbeddingDim);
+        }
+    } else {
+        payload.resize(sizeof(std::uint32_t), 0);
+    }
+    WriteFrame(pipe, payload);
+    FlushFileBuffers(pipe);
+    DisconnectNamedPipe(pipe);
+    CloseHandle(pipe);
+    return count > 0 ? 0 : 1;
 }

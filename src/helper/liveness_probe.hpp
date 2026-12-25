@@ -19,6 +19,9 @@ public:
                   facelogon::Challenge challenge, bool debug);
 
     bool modelsReady() const { return haveV2_ && haveV1se_; }
+    float passiveScore(const cv::Mat& frame, const cv::Mat& faceRow, float* v2, float* v1se) {
+        return PassiveScore(frame, faceRow, v2, v1se);
+    }
     void addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::int64_t timeMs);
 
     facelogon::LivenessVerdict verdict() const;

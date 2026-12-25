@@ -3,7 +3,12 @@
 #include "facelogon/core.hpp"
 #include "helper/liveness_probe.hpp"
 #include "win/nt_status.h"
+#include "win/live_protocol.hpp"
 #include "win/system.hpp"
+
+#include <fcntl.h>
+#include <io.h>
+#include <cstdio>
 
 #include <opencv2/core.hpp>
 #include <opencv2/core/utils/logger.hpp>
@@ -606,3 +611,174 @@ int RunHelper(const HelperOptions& options) {
     return finish(16);
 }
 
+int RunLiveStream(const HelperOptions& options) {
+    cv::utils::logging::setLogLevel(cv::utils::logging::LOG_LEVEL_SILENT);
+    _setmode(_fileno(stdout), _O_BINARY);
+
+    HANDLE cancel = nullptr;
+    if (!options.cancelEvent.empty()) {
+        cancel = OpenEventW(SYNCHRONIZE, FALSE, options.cancelEvent.c_str());
+    }
+    auto finish = [&](int code) {
+        if (cancel != nullptr) {
+            CloseHandle(cancel);
+        }
+        return code;
+    };
+
+    const std::wstring yunetPath = options.modelDir + L"\\" + kYunetName;
+    const std::wstring sfacePath = options.modelDir + L"\\" + kSfaceName;
+    if (GetFileAttributesW(yunetPath.c_str()) == INVALID_FILE_ATTRIBUTES ||
+        GetFileAttributesW(sfacePath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return finish(14);
+    }
+
+    try {
+        auto cameraFuture = std::async(std::launch::async, [&] {
+            return OpenCamera(options.cameraIndex, options.cameraBackend);
+        });
+        auto detectorFuture = std::async(std::launch::async, [&] {
+            return cv::FaceDetectorYN::create(facelogon::win::WideToUtf8(yunetPath), "", cv::Size(320, 320), 0.6f, 0.3f, 5000);
+        });
+        auto recognizerFuture = std::async(std::launch::async, [&] {
+            return cv::FaceRecognizerSF::create(facelogon::win::WideToUtf8(sfacePath), "");
+        });
+        auto livenessFuture = std::async(std::launch::async, [&] {
+            return std::make_unique<LivenessProbe>(options.modelDir, options.liveness, false, facelogon::Challenge::Left, false);
+        });
+
+        cv::VideoCapture camera = cameraFuture.get();
+        cv::Ptr<cv::FaceDetectorYN> detector = detectorFuture.get();
+        cv::Ptr<cv::FaceRecognizerSF> recognizer = recognizerFuture.get();
+        std::unique_ptr<LivenessProbe> liveness = livenessFuture.get();
+
+        if (!camera.isOpened() || detector.empty() || recognizer.empty()) {
+            return finish(10);
+        }
+
+        FrameGrabber grabber(camera);
+        auto lastFpsTick = Clock::now();
+        int fpsFrames = 0;
+        float currentFps = 0.f;
+
+        while (!Cancelled(cancel)) {
+            cv::Mat frame;
+            if (!grabber.Next(&frame, 200)) {
+                if (grabber.failures() > 30) {
+                    break;
+                }
+                continue;
+            }
+
+            facelogon::win::LivePacketHeader hdr{};
+            hdr.magic = facelogon::win::kLivePacketMagic;
+            hdr.version = facelogon::win::kLivePacketVersion;
+            if (liveness && liveness->modelsReady()) {
+                hdr.flags |= facelogon::win::kLiveFlagLivenessReady;
+            }
+
+            // Compute frame brightness on a fast downsampled copy.
+            cv::Mat displayFrame;
+            if (frame.cols > 640) {
+                const double s = 640.0 / static_cast<double>(frame.cols);
+                cv::resize(frame, displayFrame, cv::Size(640, static_cast<int>(frame.rows * s + 0.5)), 0, 0, cv::INTER_AREA);
+            } else {
+                displayFrame = frame.isContinuous() ? frame : frame.clone();
+            }
+            if (displayFrame.channels() == 4) {
+                cv::cvtColor(displayFrame, displayFrame, cv::COLOR_BGRA2BGR);
+            } else if (displayFrame.channels() == 1) {
+                cv::cvtColor(displayFrame, displayFrame, cv::COLOR_GRAY2BGR);
+            }
+            if (!displayFrame.isContinuous()) {
+                displayFrame = displayFrame.clone();
+            }
+
+            {
+                cv::Mat graySmall;
+                cv::cvtColor(displayFrame, graySmall, cv::COLOR_BGR2GRAY);
+                hdr.brightness = static_cast<float>(cv::mean(graySmall)[0]);
+            }
+
+            const auto tDet0 = Clock::now();
+            cv::Mat faceRow;
+            bool dark = false;
+            const bool found = DetectFace(*detector, frame, &faceRow, &dark);
+            hdr.detectMs = static_cast<float>(std::chrono::duration<double, std::milli>(Clock::now() - tDet0).count());
+            if (dark) {
+                hdr.flags |= facelogon::win::kLiveFlagLowLight;
+            }
+
+            if (found) {
+                hdr.flags |= facelogon::win::kLiveFlagFaceDetected;
+                const float invW = 1.f / static_cast<float>(frame.cols);
+                const float invH = 1.f / static_cast<float>(frame.rows);
+                hdr.bboxX = faceRow.at<float>(0, 0) * invW;
+                hdr.bboxY = faceRow.at<float>(0, 1) * invH;
+                hdr.bboxW = faceRow.at<float>(0, 2) * invW;
+                hdr.bboxH = faceRow.at<float>(0, 3) * invH;
+                for (int i = 0; i < 5; ++i) {
+                    hdr.landmarks[i * 2]     = faceRow.at<float>(0, 4 + i * 2) * invW;
+                    hdr.landmarks[i * 2 + 1] = faceRow.at<float>(0, 5 + i * 2) * invH;
+                }
+                hdr.detectConfidence = faceRow.at<float>(0, 14);
+
+                const auto marks = MarksFromRow(faceRow);
+                const auto pose = facelogon::headPose(marks);
+                if (pose.valid) {
+                    hdr.flags |= facelogon::win::kLiveFlagPoseValid;
+                    hdr.yaw = pose.yaw;
+                    hdr.pitch = pose.pitch;
+                }
+
+                const auto tEmb0 = Clock::now();
+                std::vector<float> emb;
+                if (Embed(*recognizer, frame, faceRow, &emb) && static_cast<int>(emb.size()) == facelogon::kDefaultEmbeddingDim) {
+                    hdr.flags |= facelogon::win::kLiveFlagHasEmbedding;
+                    std::copy(emb.begin(), emb.end(), hdr.embedding);
+                }
+                hdr.embedMs = static_cast<float>(std::chrono::duration<double, std::milli>(Clock::now() - tEmb0).count());
+
+                if (liveness && liveness->modelsReady()) {
+                    const auto tLive0 = Clock::now();
+                    float v2 = 0.f;
+                    float v1se = 0.f;
+                    hdr.livenessCombined = liveness->passiveScore(frame, faceRow, &v2, &v1se);
+                    hdr.livenessV2 = v2;
+                    hdr.livenessV1se = v1se;
+                    hdr.livenessMs = static_cast<float>(std::chrono::duration<double, std::milli>(Clock::now() - tLive0).count());
+                }
+            }
+
+            ++fpsFrames;
+            const auto now = Clock::now();
+            const double elapsedSec = std::chrono::duration<double>(now - lastFpsTick).count();
+            if (elapsedSec >= 0.4) {
+                currentFps = static_cast<float>(fpsFrames / elapsedSec);
+                fpsFrames = 0;
+                lastFpsTick = now;
+            }
+            hdr.fps = currentFps;
+
+            hdr.frameWidth = static_cast<std::uint32_t>(displayFrame.cols);
+            hdr.frameHeight = static_cast<std::uint32_t>(displayFrame.rows);
+            hdr.pixelBytes = hdr.frameWidth * hdr.frameHeight * 3u;
+
+            if (std::fwrite(&hdr, 1, sizeof(hdr), stdout) != sizeof(hdr)) {
+                break;
+            }
+            if (hdr.pixelBytes > 0 && std::fwrite(displayFrame.data, 1, hdr.pixelBytes, stdout) != hdr.pixelBytes) {
+                break;
+            }
+            if (std::fflush(stdout) != 0) {
+                break;
+            }
+        }
+
+        grabber.Stop();
+        camera.release();
+        return finish(0);
+    } catch (...) {
+        return finish(16);
+    }
+}

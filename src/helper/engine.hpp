@@ -29,3 +29,4 @@ struct HelperOptions {
 int RunHelper(const HelperOptions& options);
 // Opens the camera with each backend and prints how long it takes.
 int RunCameraBench(int cameraIndex);
+int RunLiveStream(const HelperOptions& options);

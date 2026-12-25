@@ -88,6 +88,14 @@ int main() {
         return RunCameraBench(options.cameraIndex);
     }
     options.cancelEvent = ArgValue(args, L"--cancel-event");
+    options.modelDir = ArgValue(args, L"--models");
+    if (options.modelDir.empty()) {
+        options.modelDir = facelogon::win::ModelsDir();
+    }
+    if (HasFlag(args, L"--live-stream")) {
+        return RunLiveStream(options);
+    }
+    options.cancelEvent = ArgValue(args, L"--cancel-event");
     options.outputPath = ArgValue(args, L"--out");
     options.modelDir = ArgValue(args, L"--models");
     if (options.modelDir.empty()) {

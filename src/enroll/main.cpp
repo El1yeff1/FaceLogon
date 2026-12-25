@@ -1,4 +1,5 @@
 #include "enroll/actions.hpp"
+#include "enroll/live_map.hpp"
 #include "enroll/resource.h"
 
 #include "facelogon_version.h"
@@ -32,6 +33,7 @@ constexpr int IDC_PASSWORD_LABEL = 110;
 constexpr int IDC_LOG_LABEL = 111;
 constexpr int IDC_ADD_SAMPLE = 112;
 constexpr int IDC_CLEAR_SAMPLES = 113;
+constexpr int IDC_LIVE_MAP = 114;
 
 // Layout sizes at 96 DPI. Everything is scaled to the window's DPI.
 constexpr int kMinClientW = 420;
@@ -55,6 +57,7 @@ struct Ui {
     HWND addSample = nullptr;
     HWND clearSamples = nullptr;
     HWND toggle = nullptr;
+    HWND liveMap = nullptr;
     HWND log = nullptr;
     HFONT font = nullptr;
     HFONT titleFont = nullptr;
@@ -89,6 +92,7 @@ void SetBusy(Ui* ui, bool busy) {
     EnableWindow(ui->addSample, !busy);
     EnableWindow(ui->clearSamples, !busy);
     EnableWindow(ui->toggle, !busy);
+    EnableWindow(ui->liveMap, !busy);
     EnableWindow(ui->password, !busy);
 }
 
@@ -154,7 +158,7 @@ void Layout(Ui* ui) {
     y += Scale(w, 40);
 
     // Action buttons flow into as many columns as fit, up to three.
-    const HWND buttons[] = {ui->enroll, ui->addSample, ui->test, ui->update, ui->clearSamples, ui->toggle};
+    const HWND buttons[] = {ui->enroll, ui->addSample, ui->test, ui->liveMap, ui->update, ui->clearSamples, ui->toggle};
     const int count = static_cast<int>(sizeof(buttons) / sizeof(buttons[0]));
     const int minButton = Scale(w, 150);
     int columns = std::clamp((width + gap) / (minButton + gap), 1, 3);
@@ -308,6 +312,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             ui->addSample = make(L"BUTTON", L"Add face sample", BS_PUSHBUTTON, IDC_ADD_SAMPLE);
             ui->clearSamples = make(L"BUTTON", L"Clear extra samples", BS_PUSHBUTTON, IDC_CLEAR_SAMPLES);
             ui->toggle = make(L"BUTTON", L"Disable face unlock", BS_PUSHBUTTON, IDC_TOGGLE);
+            ui->liveMap = make(L"BUTTON", L"Live face map", BS_PUSHBUTTON, IDC_LIVE_MAP);
             make(L"STATIC", L"Activity", 0, IDC_LOG_LABEL);
             ui->log = make(L"EDIT", L"", WS_BORDER | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL, IDC_LOG);
             ApplyFonts(ui);
@@ -328,6 +333,12 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
                 const bool show = SendMessageW(ui->show, BM_GETCHECK, 0, 0) == BST_CHECKED;
                 SendMessageW(ui->password, EM_SETPASSWORDCHAR, show ? 0 : L'*', 0);
                 InvalidateRect(ui->password, nullptr, TRUE);
+                return 0;
+            }
+            if (id == IDC_LIVE_MAP) {
+                if (!ui->busy) {
+                    RunLiveFaceMapWindow(g_instance, window, ui->user);
+                }
                 return 0;
             }
             if (id == IDC_ENROLL || id == IDC_TEST || id == IDC_UPDATE || id == IDC_TOGGLE || id == IDC_ADD_SAMPLE ||
@@ -506,6 +517,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     }
     if (HasSwitch(args, L"--set-enabled")) {
         return RunSetEnabledCommand(SwitchValue(args, L"--set-enabled") == L"1");
+    }
+    if (HasSwitch(args, L"--elevated-gallery")) {
+        return RunElevatedGalleryWorker(SwitchValue(args, L"--elevated-gallery"));
+    }
+    if (HasSwitch(args, L"--live-map")) {
+        facelogon::win::AccountInfo user;
+        std::wstring err;
+        facelogon::win::QueryCurrentAccount(&user, &err);
+        return RunLiveFaceMapWindow(instance, nullptr, user);
     }
     if (HasSwitch(args, L"--elevated-worker")) {
         return RunElevatedWorker(SwitchValue(args, L"--elevated-worker"));

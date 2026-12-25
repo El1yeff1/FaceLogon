@@ -5,6 +5,7 @@
 #include <atomic>
 #include <functional>
 #include <string>
+#include <vector>
 
 struct ActionResult {
     bool ok = false;
@@ -26,3 +27,5 @@ int RunRepairAcl();
 int RunPurge();
 int RunSetEnabledCommand(bool enabled);
 int RunElevatedWorker(const std::wstring& pipeName);
+ActionResult RunLoadEnrolledGallery(const facelogon::win::AccountInfo& account, std::vector<std::vector<float>>* embeddings);
+int RunElevatedGalleryWorker(const std::wstring& pipeName);
