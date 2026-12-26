@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://github.com/El1yeff1/FaceLogon/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/El1yeff1/FaceLogon?label=release&color=000"></a>
   <a href="https://github.com/El1yeff1/FaceLogon/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/El1yeff1/FaceLogon/total?color=000"></a>
+  <a href="https://github.com/El1yeff1/FaceLogon/actions/workflows/core-tests.yml"><img alt="Core tests" src="https://github.com/El1yeff1/FaceLogon/actions/workflows/core-tests.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-000"></a>
   <img alt="Windows 10 / 11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-000?logo=windows">
   <img alt="C++17" src="https://img.shields.io/badge/C%2B%2B-17-000?logo=cplusplus">
