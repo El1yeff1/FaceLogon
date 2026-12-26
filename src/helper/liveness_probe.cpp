@@ -249,7 +249,7 @@ LivenessProbe::LivenessProbe(const std::wstring& modelDir, const facelogon::Live
     auto v1se = std::async(std::launch::async, load, modelDir + L"\\" + kV1seName, &v1se_, true);
     haveV2_ = load(modelDir + L"\\" + kV2Name, &v2_, false);
     haveV1se_ = v1se.get();
-    if (haveChallenge_ && config_.challengeMode >= 2) {
+    if (haveChallenge_ && config_.challengeMode == 2) {
         StartChallenge();
     }
 }
@@ -264,6 +264,11 @@ void LivenessProbe::StartChallenge() {
     // Depth is measured again around the head movement.
     tracking_ = false;
     bestPeak_ = -1.f;
+    if (config_.challengeMode == 3) {
+        evidence_.planarity = facelogon::PlanarityResult{};
+        evidence_.depthHits = 0;
+        evidence_.uncertain = true;
+    }
 }
 
 bool LivenessProbe::takePrompt() {
@@ -415,6 +420,12 @@ void LivenessProbe::addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::
     if (modelsReady()) {
         evidence_.passive.add(real, config_);
     }
+    if (config_.challengeMode == 3) {
+        facelogon::recordAdaptiveScores(evidence_, config_, modelsReady(), v2, v1se);
+        if (faceSize.clipped || !facelogon::headPose(LandmarksFromRow(faceRow)).valid) {
+            evidence_.uncertain = true;
+        }
+    }
 
     // Tracking and the edge search work on a copy at most 640 wide; the
     // depth numbers are relative to the eye distance, so scale drops out.
@@ -439,6 +450,7 @@ void LivenessProbe::addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::
     bool screen = false;
     if (config_.rejectScreenFrame && (frameIndex_ % 2) == 1) {
         screen = ScreenFrameAround(gray, face);
+        ++evidence_.screenChecks;
         if (screen) {
             ++evidence_.screenFrameHits;
         }
@@ -449,6 +461,9 @@ void LivenessProbe::addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::
         moireSum_ += moire;
         ++moireFrames_;
         evidence_.moire = static_cast<float>(moireSum_ / moireFrames_);
+        if (config_.moireLimit > 0.f) {
+            ++evidence_.moireChecks;
+        }
     }
 
     const auto marks = LandmarksFromRow(faceRow);
@@ -459,6 +474,9 @@ void LivenessProbe::addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::
     evidence_.motion = facelogon::evaluateMotion(marks_, config_);
     const float eye = facelogon::headPose(marks).eyeDistance * shrink;
 
+    if (config_.challengeMode == 3 && facelogon::adaptiveSuspicious(evidence_, config_)) {
+        evidence_.uncertain = true;
+    }
     float progress = 0.f;
     if (!tracker_) {
         // Passive phase: depth from the small natural movements of the head.
@@ -506,6 +524,9 @@ facelogon::LivenessVerdict LivenessProbe::verdict() const {
 }
 
 bool LivenessProbe::settled() const {
+    if (config_.challengeMode == 3 && evidence_.checkFailed) {
+        return true;
+    }
     if (evidence_.passive.spoofed(config_)) {
         return true;
     }

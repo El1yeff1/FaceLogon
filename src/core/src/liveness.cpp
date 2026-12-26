@@ -645,12 +645,68 @@ BrightnessJumpResult evaluateBrightnessJump(const std::vector<float>& frameLumas
     return r;
 }
 
+void recordAdaptiveScores(LivenessEvidence& evidence, const LivenessConfig& config, bool modelsReady,
+                          float v2, float v1se) {
+    if (!modelsReady || !std::isfinite(v2) || !std::isfinite(v1se) ||
+        v2 < 0.f || v2 > 1.f || v1se < 0.f || v1se > 1.f) {
+        evidence.checkFailed = true;
+        evidence.uncertain = true;
+        return;
+    }
+    ++evidence.modelFrames;
+    const float confident = std::max(0.85f, std::max(config.realThreshold, config.minModelScore));
+    if (v2 < confident || v1se < confident || std::fabs(v2 - v1se) >= 0.15f - 0.000001f) {
+        evidence.uncertain = true;
+    }
+}
+
+bool adaptiveSuspicious(const LivenessEvidence& evidence, const LivenessConfig& config) {
+    return evidence.uncertain || evidence.checkFailed ||
+           (evidence.passive.frames > 0 &&
+            (!(evidence.passive.minScore >= config.realThreshold) ||
+             !(evidence.passive.meanScore() >= std::max(config.realMean, 0.90f)))) ||
+           (config.rejectScreenFrame && evidence.screenFrameHits > 0) ||
+           (config.moireLimit > 0.f && !(evidence.moire >= 0.f && evidence.moire < config.moireLimit * 0.7f)) ||
+           evidence.tooCloseHits > 0 || evidence.tooFarHits > 0 || evidence.brightnessJump ||
+           (config.requirePlanarity && evidence.planarity.verified && evidence.planarity.planar);
+}
+
+bool confidentIdentity(const GalleryMatch& match, float threshold) {
+    if (match.index < 0 || !std::isfinite(match.score) || !std::isfinite(threshold)) {
+        return false;
+    }
+    return match.score >= threshold && match.score >= threshold + 0.15f;
+}
+
 PassiveStep passiveStep(const LivenessEvidence& evidence, const LivenessConfig& config, std::int64_t sinceFirstFaceMs) {
     if (evidence.passive.spoofed(config)) {
         return PassiveStep::Fail;
     }
     if (config.rejectScreenFrame && evidence.screenFrameHits >= std::max(1, config.screenFrames)) {
         return PassiveStep::Fail;
+    }
+    if (config.challengeMode == 3) {
+        if (evidence.checkFailed ||
+            (config.moireLimit > 0.f && evidence.frames >= std::max(5, config.realFrames) &&
+             !(evidence.moire < config.moireLimit))) {
+            return PassiveStep::Fail;
+        }
+        if (evidence.challengeUsed) {
+            return PassiveStep::NeedChallenge;
+        }
+        if (decideLiveness(evidence, config).passed) {
+            return PassiveStep::Pass;
+        }
+        const bool suspicious = adaptiveSuspicious(evidence, config);
+        if (suspicious && evidence.frames >= 3 && evidence.passive.passed(config)) {
+            return PassiveStep::NeedChallenge;
+        }
+        if (sinceFirstFaceMs >= config.passiveWindowMs && evidence.passive.frames > 0 &&
+            evidence.passive.minScore >= config.realFloor &&
+            evidence.passive.lastScore >= config.spoofThreshold) {
+            return PassiveStep::NeedChallenge;
+        }
+        return PassiveStep::Wait;
     }
     if (config.challengeMode >= 2) {
         return PassiveStep::NeedChallenge;
@@ -678,6 +734,9 @@ LivenessVerdict decideLiveness(const LivenessEvidence& evidence, const LivenessC
         verdict.challenge = true;
     } else if (config.challengeMode == 1) {
         verdict.challenge = !evidence.challengeUsed || evidence.challengePassed;
+    } else if (config.challengeMode == 3) {
+        verdict.challenge = evidence.challengeUsed ? evidence.challengePassed
+                                                   : !adaptiveSuspicious(evidence, config);
     } else {
         verdict.challenge = evidence.challengeUsed && evidence.challengePassed;
     }
@@ -692,15 +751,30 @@ LivenessVerdict decideLiveness(const LivenessEvidence& evidence, const LivenessC
     const bool tooFar = evidence.frames > 0 && evidence.tooFarHits * 2 >= evidence.frames;
     verdict.faceSizeOk = !tooClose && !tooFar;
     const bool flashFail = evidence.brightnessJump && !evidence.challengePassed;
-    verdict.passed = verdict.passive && !verdict.spoof && verdict.challenge && verdict.depth && !verdict.screen &&
-                     verdict.motion && verdict.faceSizeOk && !flashFail;
+    bool depthAccepted = verdict.depth;
+    bool checksComplete = true;
+    if (config.challengeMode == 3) {
+        checksComplete = !evidence.checkFailed && evidence.frames >= std::max(5, config.realFrames) &&
+                         evidence.passive.frames == evidence.frames &&
+                         evidence.modelFrames == evidence.frames &&
+                         (!config.rejectScreenFrame || evidence.screenChecks >= 2) &&
+                         (config.moireLimit <= 0.f || evidence.moireChecks == evidence.frames) &&
+                         std::isfinite(evidence.moire);
+        // A still face has no measurable parallax. Only a confident passive
+        // result may finish without depth; every challenge still requires it.
+        if (!evidence.challengeUsed && !adaptiveSuspicious(evidence, config)) {
+            depthAccepted = true;
+        }
+    }
+    verdict.passed = checksComplete && verdict.passive && !verdict.spoof && verdict.challenge && depthAccepted &&
+                     !verdict.screen && verdict.motion && verdict.faceSizeOk && !flashFail;
     if (verdict.passed) {
         verdict.reason = "";
     } else if (tooClose) {
         verdict.reason = "face_too_close";
     } else if (tooFar) {
         verdict.reason = "face_too_far";
-    } else if (verdict.spoof || !verdict.passive) {
+    } else if (!checksComplete || verdict.spoof || !verdict.passive) {
         verdict.reason = "spoof_suspected";
     } else if (verdict.screen) {
         verdict.reason = "screen_detected";
@@ -759,8 +833,8 @@ LivenessConfig sanitizeLivenessConfig(const LivenessConfig& config) {
     if (!inRange(out.challengeWrongWay, 0.01f, 0.4f)) {
         out.challengeWrongWay = defaults.challengeWrongWay;
     }
-    if (out.challengeMode < 0 || out.challengeMode > 2) {
-        out.challengeMode = defaults.challengeMode;
+    if (out.challengeMode < 0 || out.challengeMode > 3) {
+        out.challengeMode = 2;
     }
     if (out.passiveWindowMs < 300 || out.passiveWindowMs > 5000) {
         out.passiveWindowMs = defaults.passiveWindowMs;

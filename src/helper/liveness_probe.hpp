@@ -32,6 +32,19 @@ public:
     // True once, when the scan starts asking for a head movement.
     bool takePrompt();
     bool challengeStarted() const { return tracker_ != nullptr; }
+    void markUncertain() {
+        if (config_.challengeMode == 3) {
+            evidence_.uncertain = true;
+        }
+    }
+    void requireChallenge() {
+        evidence_.uncertain = true;
+        StartChallenge();
+    }
+    void failCheck() {
+        evidence_.checkFailed = true;
+        evidence_.uncertain = true;
+    }
     facelogon::Challenge challenge() const { return challenge_; }
     std::wstring summary() const;
     float lastParallax() const { return evidence_.planarity.parallax; }

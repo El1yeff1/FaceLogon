@@ -28,8 +28,8 @@ FaceLogon adds a **Face unlock** tile to the Windows 10 and 11 sign-in and lock 
 ## Features
 
 - **Face unlock** on the sign-in and lock screens, typically within a couple of seconds.
-- **Multi-layer anti-photo protection (v1.2.0)**: mandatory random active head-turn challenge, dual-model MiniFASNet V2 + V1SE consensus (both models must independently pass), 3D optical-flow parallax check, face distance/size bounds (blocks close-up phone screens filling the frame), phone bezel detection, moiré screen-grid detection, and sudden screen-flash detection.
-- **Fast active head-turn challenge**: on sign-in, the tile asks for a small random head movement (left, right, or up) and verifies 3D parallax — takes ~1.5–2 seconds for a real person and is geometrically impossible for a flat photo or phone screen.
+- **Multi-layer anti-photo protection (v1.2.0)**: random active head-turn challenge in uncertain cases, dual-model MiniFASNet V2 + V1SE consensus (both models must independently pass), 3D optical-flow parallax check, face distance/size bounds (blocks close-up phone screens filling the frame), phone bezel detection, moiré screen-grid detection, and sudden screen-flash detection.
+- **Head-turn challenge when needed**: if the face clearly matches and both liveness models confidently see a real face, no head movement is needed. If the face match or liveness is uncertain, the tile asks for a small random head movement (left, right, or up) and verifies 3D parallax.
 - **10 second scan limit**: the camera turns off after 10 seconds without a match. Click the tile to try again.
 - **Up to 3 face samples** per account, for example with and without glasses.
 - **Live face map**: real-time webcam view in the FaceLogon app showing the YuNet face box, animated 5-point landmarks, head pose, MiniFASNet V2 + V1SE anti-spoofing scores, and live SFace similarity/L2 distance against your enrolled or pinned face.

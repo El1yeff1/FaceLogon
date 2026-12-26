@@ -2,6 +2,7 @@
 
 #include "binio.hpp"
 
+#include <cmath>
 #include <cstdlib>
 #include <sstream>
 
@@ -126,6 +127,33 @@ HelperStatus helperStatusFromName(const std::string& name) {
 
 std::string formatProgressLine(int captured, int needed) {
     return "FACELOGON_PROGRESS captured=" + std::to_string(captured) + " needed=" + std::to_string(needed);
+}
+
+std::string formatIdentityLine(const std::vector<float>& embedding) {
+    return "FACELOGON_IDENTITY " + embeddingToHex(embedding);
+}
+
+bool parseIdentityLine(const std::string& line, std::vector<float>* embedding) {
+    const std::string prefix = "FACELOGON_IDENTITY ";
+    if (embedding == nullptr) {
+        return false;
+    }
+    embedding->clear();
+    if (line.compare(0, prefix.size(), prefix) != 0) {
+        return false;
+    }
+    if (!embeddingFromHex(line.substr(prefix.size()), embedding, nullptr) ||
+        embedding->size() != static_cast<std::size_t>(kDefaultEmbeddingDim)) {
+        embedding->clear();
+        return false;
+    }
+    for (float value : *embedding) {
+        if (!std::isfinite(value)) {
+            embedding->clear();
+            return false;
+        }
+    }
+    return true;
 }
 
 ProgressLine parseProgressLine(const std::string& line) {

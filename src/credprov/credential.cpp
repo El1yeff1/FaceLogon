@@ -7,6 +7,7 @@
 #include "win/scan_overlay.hpp"
 #include "win/system.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -21,6 +22,41 @@ namespace {
 constexpr UINT WM_APP_SCAN = WM_APP + 1;
 // wparam carries the scan generation the prompt belongs to.
 constexpr UINT WM_APP_PROMPT = WM_APP + 2;
+
+struct IdentityChannel {
+    std::wstring base;
+    HANDLE accept = nullptr;
+    HANDLE challenge = nullptr;
+    HANDLE reject = nullptr;
+    std::atomic<bool> answered{false};
+    std::atomic<bool> challengeRequired{false};
+
+    IdentityChannel() {
+        std::random_device random;
+        base = L"Local\\FaceLogonIdentity." + std::to_wstring(GetCurrentProcessId()) + L"." +
+               std::to_wstring(GetTickCount64()) + L"." + std::to_wstring(random()) + L"." +
+               std::to_wstring(random());
+        accept = Create(base + L".accept");
+        challenge = Create(base + L".challenge");
+        reject = Create(base + L".reject");
+    }
+    IdentityChannel(const IdentityChannel&) = delete;
+    IdentityChannel& operator=(const IdentityChannel&) = delete;
+    ~IdentityChannel() {
+        if (accept) CloseHandle(accept);
+        if (challenge) CloseHandle(challenge);
+        if (reject) CloseHandle(reject);
+    }
+    static HANDLE Create(const std::wstring& name) {
+        HANDLE handle = CreateEventW(nullptr, TRUE, FALSE, name.c_str());
+        if (handle != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
+            CloseHandle(handle);
+            return nullptr;
+        }
+        return handle;
+    }
+    bool valid() const { return accept && challenge && reject; }
+};
 
 const wchar_t kNotRecognized[] = L"Face not recognized \u2014 click to try again or use your password.";
 
@@ -139,6 +175,8 @@ private:
     std::wstring probeError_;
     std::uint64_t probeGeneration_ = 0;
     facelogon::Challenge challenge_ = facelogon::Challenge::Left;
+    std::vector<std::wstring> scanAllowed_;
+    bool scanChallengeRequired_ = false;
     std::unique_ptr<facelogon::win::ScanOverlay> overlay_;
 };
 
@@ -477,6 +515,11 @@ void FaceCredential::StartScan() {
             SetStatus(L"Look at the camera...");
         }
     }
+    scanAllowed_.clear();
+    scanChallengeRequired_ = false;
+    if (host_ != nullptr) {
+        scanAllowed_ = host_->AllowedSids();
+    }
     try {
         worker_ = std::thread([this, generation] { ScanWorker(generation); });
     } catch (...) {
@@ -563,14 +606,67 @@ void FaceCredential::ScanWorker(std::uint64_t generation) {
     // starts when the tile is chosen again.
     launch.timeoutMs = static_cast<DWORD>(facelogon::scanWatchdogMs(settings.scanTimeoutSec));
     HWND window = hwnd_;
-    launch.onLine = [window, generation](const std::string& line) {
+    std::shared_ptr<IdentityChannel> identity;
+    bool identityError = false;
+    if (settings.requireLiveness && settings.liveness.challengeMode == 3) {
+        try {
+            identity = std::make_shared<IdentityChannel>();
+            identityError = !identity->valid();
+        } catch (...) {
+            identityError = true;
+        }
+        if (!identityError) {
+            launch.arguments += L" --identity-events " + identity->base;
+        }
+    }
+    const auto allowedForScan = scanAllowed_;
+    const float threshold = settings.threshold;
+    launch.onLine = [window, generation, identity, allowedForScan, threshold](const std::string& line) {
         if (line.rfind("FACELOGON_PROMPT", 0) == 0 && window != nullptr) {
             PostMessageW(window, WM_APP_PROMPT, static_cast<WPARAM>(generation & 0xFFFFFFFFull), 0);
+            return;
+        }
+        if (identity && line.rfind("FACELOGON_IDENTITY ", 0) == 0) {
+            if (identity->answered.exchange(true)) {
+                identity->challengeRequired.store(true);
+                SetEvent(identity->reject);
+                return;
+            }
+            std::vector<float> embedding;
+            try {
+                if (!facelogon::parseIdentityLine(line, &embedding)) {
+                    SetEvent(identity->reject);
+                    return;
+                }
+                std::vector<facelogon::GalleryEntry> gallery;
+                for (const auto& item : facelogon::win::LoadGallery(allowedForScan)) {
+                    facelogon::GalleryEntry entry;
+                    entry.sid = facelogon::win::WideToUtf8(item.sid);
+                    entry.embedding = item.embedding;
+                    gallery.push_back(std::move(entry));
+                }
+                const auto match = facelogon::matchGallery(embedding, gallery, threshold, true, true);
+                std::fill(embedding.begin(), embedding.end(), 0.f);
+                if (!match.accepted || match.index < 0) {
+                    SetEvent(identity->reject);
+                } else if (facelogon::confidentIdentity(match, threshold)) {
+                    SetEvent(identity->accept);
+                } else {
+                    identity->challengeRequired.store(true);
+                    SetEvent(identity->challenge);
+                }
+            } catch (...) {
+                std::fill(embedding.begin(), embedding.end(), 0.f);
+                identity->challengeRequired.store(true);
+                SetEvent(identity->reject);
+            }
         }
     };
     std::wstring error;
     facelogon::HelperResult parsed;
-    if (!session->Start(launch)) {
+    if (identityError) {
+        error = L"Face unlock could not start. Use your password.";
+    } else if (!session->Start(launch)) {
         error = session->Wait().error;
     } else {
         const auto ran = session->Wait();
@@ -588,6 +684,18 @@ void FaceCredential::ScanWorker(std::uint64_t generation) {
         if (generation != generation_ || !alive_.load()) {
             return;
         }
+        if (identity && parsed.liveness) {
+            const bool challenged = !parsed.challengeAsked.empty();
+            const bool completed = challenged && parsed.challenge && parsed.depth && parsed.passive &&
+                                   parsed.challengeAsked == facelogon::challengeName(challenge_);
+            if ((challenged && !completed) ||
+                (identity->challengeRequired.load() && !completed) ||
+                (!challenged && !identity->answered.load())) {
+                parsed.liveness = false;
+                parsed.message = "challenge_failed";
+            }
+        }
+        scanChallengeRequired_ = identity && identity->challengeRequired.load();
         probe_ = std::move(parsed);
         probeError_ = error;
         probeGeneration_ = generation;
@@ -642,8 +750,16 @@ void FaceCredential::OnScanFinished() {
         OverlayResult(false);
         return;
     }
-    const auto match = facelogon::matchGallery(probe.embedding, gallery, settings.threshold, probe.liveness,
-                                               settings.requireLiveness);
+    auto match = facelogon::matchGallery(probe.embedding, gallery, settings.threshold, probe.liveness,
+                                         settings.requireLiveness);
+    if (settings.requireLiveness && settings.liveness.challengeMode == 3 && match.accepted) {
+        const bool completed = !probe.challengeAsked.empty() && probe.challenge && probe.depth && probe.passive &&
+                               probe.challengeAsked == facelogon::challengeName(challenge_);
+        if (!completed && (scanChallengeRequired_ || !probe.challengeAsked.empty() ||
+                           !facelogon::confidentIdentity(match, settings.threshold))) {
+            match.accepted = false;
+        }
+    }
     probe.embedding.clear();
     if (!match.accepted || match.index < 0) {
         std::wstring text = kNotRecognized;

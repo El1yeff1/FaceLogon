@@ -167,7 +167,8 @@ struct LivenessConfig {
 
     // 0: never ask for a head movement. 1: ask only when the passive checks
     // cannot decide within passiveWindowMs. 2: always ask.
-    int challengeMode = 2;
+    // 3: ask only when the face or the passive checks are uncertain.
+    int challengeMode = 3;
     // How long the passive checks get before the head movement is asked for.
     int passiveWindowMs = 1200;
     // Without a challenge, depth must be seen in this many measurements.
@@ -334,6 +335,11 @@ struct LivenessEvidence {
     int tooCloseHits = 0;
     int tooFarHits = 0;
     bool brightnessJump = false;
+    int modelFrames = 0;
+    int screenChecks = 0;
+    int moireChecks = 0;
+    bool uncertain = false;
+    bool checkFailed = false;
 };
 
 struct LivenessVerdict {
@@ -354,6 +360,10 @@ PassiveStep passiveStep(const LivenessEvidence& evidence, const LivenessConfig& 
 
 
 float combineAntispoofScores(float v2, float v1se, const LivenessConfig& config);
+void recordAdaptiveScores(LivenessEvidence& evidence, const LivenessConfig& config, bool modelsReady,
+                          float v2, float v1se);
+bool adaptiveSuspicious(const LivenessEvidence& evidence, const LivenessConfig& config);
+bool confidentIdentity(const GalleryMatch& match, float threshold);
 
 struct FaceSizeResult {
     bool ok = true;
@@ -504,6 +514,8 @@ struct ProgressLine {
     int needed = 0;
 };
 
+std::string formatIdentityLine(const std::vector<float>& embedding);
+bool parseIdentityLine(const std::string& line, std::vector<float>* embedding);
 ProgressLine parseProgressLine(const std::string& line);
 std::string formatProgressLine(int captured, int needed);
 

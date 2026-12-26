@@ -79,6 +79,7 @@ int main() {
     options.liveness = settings.liveness;
     options.livenessDebug = settings.livenessDebug;
     options.challenge = ArgValue(args, L"--challenge");
+    options.identityEvents = ArgValue(args, L"--identity-events");
     options.timeoutSec = ToInt(ArgValue(args, L"--timeout"), settings.timeoutSec);
     options.minSamples = ToInt(ArgValue(args, L"--min-samples"), 2);
     options.samples = ToInt(ArgValue(args, L"--samples"), 5);

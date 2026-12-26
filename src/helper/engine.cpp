@@ -60,10 +60,54 @@ long long MsSince(Clock::time_point start) {
     return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
 }
 
+enum class IdentityReply { Accept, Challenge, Reject, Error };
+
+struct IdentityEvents {
+    HANDLE accept = nullptr;
+    HANDLE challenge = nullptr;
+    HANDLE reject = nullptr;
+    ~IdentityEvents() {
+        if (accept) CloseHandle(accept);
+        if (challenge) CloseHandle(challenge);
+        if (reject) CloseHandle(reject);
+    }
+};
+
+// Asks the sign-in screen whether the captured face clearly matches an
+// enrolled account. Enrolled faces stay in the credential provider.
+IdentityReply CheckIdentity(const std::wstring& base, const std::vector<std::vector<float>>& samples,
+                            HANDLE cancel) {
+    IdentityEvents events;
+    events.accept = OpenEventW(SYNCHRONIZE, FALSE, (base + L".accept").c_str());
+    events.challenge = OpenEventW(SYNCHRONIZE, FALSE, (base + L".challenge").c_str());
+    events.reject = OpenEventW(SYNCHRONIZE, FALSE, (base + L".reject").c_str());
+    if (!events.accept || !events.challenge || !events.reject) {
+        return IdentityReply::Error;
+    }
+    std::vector<float> averaged;
+    std::string error;
+    if (!facelogon::averageEmbeddings(samples, &averaged, &error)) {
+        return IdentityReply::Error;
+    }
+    std::string line = facelogon::formatIdentityLine(averaged);
+    std::cout << line << "\n" << std::flush;
+    std::fill(line.begin(), line.end(), '\0');
+    std::fill(averaged.begin(), averaged.end(), 0.f);
+
+    HANDLE handles[4] = {events.accept, events.challenge, events.reject, cancel};
+    const DWORD count = cancel != nullptr ? 4 : 3;
+    const DWORD waited = WaitForMultipleObjects(count, handles, FALSE, 2000);
+    if (waited == WAIT_OBJECT_0) return IdentityReply::Accept;
+    if (waited == WAIT_OBJECT_0 + 1) return IdentityReply::Challenge;
+    if (waited == WAIT_OBJECT_0 + 2) return IdentityReply::Reject;
+    return IdentityReply::Error;
+}
+
 // Finds the most confident face. Detection runs on a smaller copy of the
 // frame, brightened when it is dark, and the result is scaled back to the
 // full frame.
-bool DetectFace(cv::FaceDetectorYN& detector, const cv::Mat& frame, cv::Mat* faceRow, bool* dark) {
+bool DetectFace(cv::FaceDetectorYN& detector, const cv::Mat& frame, cv::Mat* faceRow, bool* dark,
+                bool* multiple = nullptr) {
     if (frame.empty()) {
         return false;
     }
@@ -111,6 +155,15 @@ bool DetectFace(cv::FaceDetectorYN& detector, const cv::Mat& frame, cv::Mat* fac
     }
     if (bestScore < 0.6f) {
         return false;
+    }
+    if (multiple != nullptr) {
+        int count = 0;
+        for (int i = 0; i < faces.rows; ++i) {
+            if (faces.at<float>(i, 14) >= 0.8f) {
+                ++count;
+            }
+        }
+        *multiple = count > 1;
     }
     cv::Mat row = faces.row(best).clone();
     const float back = static_cast<float>(1.0 / scale);
@@ -416,6 +469,7 @@ int RunHelper(const HelperOptions& options) {
         std::vector<std::vector<float>> samples;
         std::vector<float> samplePrime;
         bool faceChanged = false;
+        bool identityRejected = false;
         const auto started = Clock::now();
         const facelogon::ScanBudget budget(options.timeoutSec, 0);
         bool timedOut = false;
@@ -459,9 +513,16 @@ int RunHelper(const HelperOptions& options) {
             }
             cv::Mat faceRow;
             bool dark = false;
-            if (!DetectFace(*detector, frame, &faceRow, &dark)) {
+            bool multiple = false;
+            if (!DetectFace(*detector, frame, &faceRow, &dark, &multiple)) {
+                if (checkLiveness && faceFrames > 0) {
+                    liveness->markUncertain();
+                }
                 processMs += MsSince(frameStart);
                 continue;
+            }
+            if (checkLiveness && multiple) {
+                liveness->markUncertain();
             }
             anyDark = anyDark || dark;
             ++faceFrames;
@@ -490,6 +551,8 @@ int RunHelper(const HelperOptions& options) {
                         samples.push_back(std::move(embedding));
                         PrintProgress(static_cast<int>(samples.size()), target);
                     }
+                } else if (checkLiveness) {
+                    liveness->markUncertain();
                 }
             }
             const bool enough = static_cast<int>(samples.size()) >= target;
@@ -513,8 +576,34 @@ int RunHelper(const HelperOptions& options) {
                 break;
             }
             if (enough && verdict.passed) {
-                decidedMs = MsSince(processStart);
-                break;
+                if (options.liveness.challengeMode == 3 && !liveness->challengeStarted() &&
+                    !options.identityEvents.empty()) {
+                    const auto reply = CheckIdentity(options.identityEvents, samples, cancel);
+                    if (reply == IdentityReply::Challenge) {
+                        liveness->requireChallenge();
+                        if (liveness->takePrompt()) {
+                            std::cout << "FACELOGON_PROMPT challenge="
+                                      << facelogon::challengeName(liveness->challenge()) << "\n" << std::flush;
+                        }
+                        if (!liveness->challengeStarted()) {
+                            liveness->failCheck();
+                        } else {
+                            continue;
+                        }
+                    } else if (reply == IdentityReply::Error || reply == IdentityReply::Reject) {
+                        liveness->failCheck();
+                        if (reply == IdentityReply::Reject) {
+                            identityRejected = true;
+                        }
+                        decidedMs = MsSince(processStart);
+                        break;
+                    }
+                }
+                verdict = liveness->verdict();
+                if (verdict.passed) {
+                    decidedMs = MsSince(processStart);
+                    break;
+                }
             }
             // Once the outcome is fixed, more frames do not change it.
             if (enough && liveness->settled()) {
@@ -583,6 +672,8 @@ int RunHelper(const HelperOptions& options) {
         if (checkLiveness && faceChanged) {
             result.liveness = false;
             result.message = "face_changed";
+        } else if (checkLiveness && identityRejected) {
+            result.message = "not_recognized";
         } else if (checkLiveness && !result.liveness) {
             result.message = liveness->modelsReady() ? verdict.reason : "antispoof_model_missing";
             if (result.message.empty()) {

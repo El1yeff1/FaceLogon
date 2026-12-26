@@ -21,6 +21,7 @@ struct HelperOptions {
     facelogon::LivenessConfig liveness;
     bool livenessDebug = false;
     std::wstring challenge;
+    std::wstring identityEvents;
     std::wstring cancelEvent;
     std::wstring outputPath;
     std::wstring modelDir;
