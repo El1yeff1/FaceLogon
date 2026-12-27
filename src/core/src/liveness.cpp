@@ -131,6 +131,9 @@ void PassiveTracker::add(float realScore, const LivenessConfig& config) {
     }
     ++frames;
     lastScore = realScore;
+    if (realScore < config.realFloor) {
+        ++lowFrames;
+    }
     sumScore += realScore;
     bestScore = std::max(bestScore, realScore);
     minScore = std::min(minScore, realScore);
@@ -651,24 +654,63 @@ void recordAdaptiveScores(LivenessEvidence& evidence, const LivenessConfig& conf
         v2 < 0.f || v2 > 1.f || v1se < 0.f || v1se > 1.f) {
         evidence.checkFailed = true;
         evidence.uncertain = true;
+        evidence.suspicion = "liveness_check_failed";
         return;
     }
     ++evidence.modelFrames;
-    const float confident = std::max(0.85f, std::max(config.realThreshold, config.minModelScore));
-    if (v2 < confident || v1se < confident || std::fabs(v2 - v1se) >= 0.15f - 0.000001f) {
-        evidence.uncertain = true;
+    const float combined = combineAntispoofScores(v2, v1se, config);
+    const float individual = std::max(0.80f, config.minModelScore);
+    if (v2 >= individual && v1se >= individual && combined >= config.realThreshold &&
+        std::fabs(v2 - v1se) < 0.25f) {
+        ++evidence.confidentStreak;
+        evidence.weakModelStreak = 0;
+    } else {
+        evidence.confidentStreak = 0;
+        ++evidence.weakModelFrames;
+        ++evidence.weakModelStreak;
     }
 }
 
+bool adaptivePassivePassed(const PassiveTracker& passive, const LivenessConfig& config) {
+    if (passive.passed(config)) {
+        return true;
+    }
+    if (passive.frames <= 0 || passive.spoofed(config)) {
+        return false;
+    }
+    // A genuine face can produce an isolated low frame. Recover only after a
+    // longer run of live frames and only while the whole scan still looks live.
+    const int allowedLow = std::max(1, std::min(3, passive.frames / 5));
+    return passive.lowFrames <= allowedLow && passive.meanScore() >= config.realMean &&
+           passive.realStreak >= std::max(8, config.realFrames);
+}
+
+const char* adaptiveSuspicionReason(const LivenessEvidence& evidence, const LivenessConfig& config) {
+    if (evidence.checkFailed) return "liveness_check_failed";
+    if (evidence.uncertain) {
+        return evidence.suspicion[0] != '\0' ? evidence.suspicion : "uncertain_face";
+    }
+    if (evidence.weakModelStreak >= 3 ||
+        (evidence.weakModelFrames >= 3 && evidence.weakModelFrames * 3 > evidence.modelFrames)) {
+        return "uncertain_liveness";
+    }
+    if (config.rejectScreenFrame && evidence.screenFrameHits >= 2) return "screen_edge";
+    if (config.moireLimit > 0.f && evidence.frames >= 5 &&
+        !(evidence.moire >= 0.f && evidence.moire < config.moireLimit * 0.7f)) {
+        return "screen_pattern";
+    }
+    if (evidence.tooCloseHits >= 2) return "face_close";
+    if (evidence.tooFarHits >= 2) return "face_far";
+    if (evidence.brightnessJump) return "brightness_jump";
+    if (config.requirePlanarity && evidence.planarity.verified && evidence.planarity.planar &&
+        evidence.planarHits >= 3 && evidence.depthHits == 0) {
+        return "flat_motion";
+    }
+    return "";
+}
+
 bool adaptiveSuspicious(const LivenessEvidence& evidence, const LivenessConfig& config) {
-    return evidence.uncertain || evidence.checkFailed ||
-           (evidence.passive.frames > 0 &&
-            (!(evidence.passive.minScore >= config.realThreshold) ||
-             !(evidence.passive.meanScore() >= std::max(config.realMean, 0.90f)))) ||
-           (config.rejectScreenFrame && evidence.screenFrameHits > 0) ||
-           (config.moireLimit > 0.f && !(evidence.moire >= 0.f && evidence.moire < config.moireLimit * 0.7f)) ||
-           evidence.tooCloseHits > 0 || evidence.tooFarHits > 0 || evidence.brightnessJump ||
-           (config.requirePlanarity && evidence.planarity.verified && evidence.planarity.planar);
+    return adaptiveSuspicionReason(evidence, config)[0] != '\0';
 }
 
 bool confidentIdentity(const GalleryMatch& match, float threshold) {
@@ -698,12 +740,13 @@ PassiveStep passiveStep(const LivenessEvidence& evidence, const LivenessConfig& 
             return PassiveStep::Pass;
         }
         const bool suspicious = adaptiveSuspicious(evidence, config);
-        if (suspicious && evidence.frames >= 3 && evidence.passive.passed(config)) {
+        if (suspicious && evidence.frames >= 3 && adaptivePassivePassed(evidence.passive, config)) {
             return PassiveStep::NeedChallenge;
         }
-        if (sinceFirstFaceMs >= config.passiveWindowMs && evidence.passive.frames > 0 &&
-            evidence.passive.minScore >= config.realFloor &&
-            evidence.passive.lastScore >= config.spoofThreshold) {
+        const int window = std::max(config.passiveWindowMs, 3000);
+        if ((suspicious || sinceFirstFaceMs >= window) && sinceFirstFaceMs >= config.passiveWindowMs &&
+            evidence.passive.frames > 0 && evidence.passive.lastScore >= config.spoofThreshold &&
+            evidence.passive.meanScore() >= config.realFloor) {
             return PassiveStep::NeedChallenge;
         }
         return PassiveStep::Wait;
@@ -728,7 +771,8 @@ PassiveStep passiveStep(const LivenessEvidence& evidence, const LivenessConfig& 
 
 LivenessVerdict decideLiveness(const LivenessEvidence& evidence, const LivenessConfig& config) {
     LivenessVerdict verdict;
-    verdict.passive = evidence.passive.passed(config);
+    verdict.passive = config.challengeMode == 3 ? adaptivePassivePassed(evidence.passive, config)
+                                                : evidence.passive.passed(config);
     verdict.spoof = evidence.passive.spoofed(config);
     if (config.challengeMode <= 0) {
         verdict.challenge = true;
@@ -764,6 +808,21 @@ LivenessVerdict decideLiveness(const LivenessEvidence& evidence, const LivenessC
         // result may finish without depth; every challenge still requires it.
         if (!evidence.challengeUsed && !adaptiveSuspicious(evidence, config)) {
             depthAccepted = true;
+        }
+        if (!evidence.challengeUsed) {
+            const bool interrupted = evidence.weakModelFrames > 0 || evidence.screenFrameHits > 0 ||
+                                     evidence.tooCloseHits > 0 || evidence.tooFarHits > 0 ||
+                                     evidence.passiveInterrupted;
+            const int needed = interrupted ? std::max(8, config.realFrames)
+                                           : std::max(5, config.realFrames);
+            if (evidence.confidentStreak < needed) {
+                verdict.challenge = false;
+            }
+            // Wait for another frame when the latest frame was out of range.
+            if (config.moireLimit > 0.f &&
+                !(evidence.moire >= 0.f && evidence.moire < config.moireLimit * 0.7f)) {
+                verdict.challenge = false;
+            }
         }
     }
     verdict.passed = checksComplete && verdict.passive && !verdict.spoof && verdict.challenge && depthAccepted &&

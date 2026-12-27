@@ -215,6 +215,7 @@ struct PassiveTracker {
     float bestScore = 0.f;
     float minScore = 1.f;
     float sumScore = 0.f;
+    int lowFrames = 0;
 
     void add(float realScore, const LivenessConfig& config);
     bool passed(const LivenessConfig& config) const;
@@ -340,6 +341,12 @@ struct LivenessEvidence {
     int moireChecks = 0;
     bool uncertain = false;
     bool checkFailed = false;
+    int confidentStreak = 0;
+    int weakModelFrames = 0;
+    int weakModelStreak = 0;
+    int planarHits = 0;
+    bool passiveInterrupted = false;
+    const char* suspicion = "";
 };
 
 struct LivenessVerdict {
@@ -363,6 +370,8 @@ float combineAntispoofScores(float v2, float v1se, const LivenessConfig& config)
 void recordAdaptiveScores(LivenessEvidence& evidence, const LivenessConfig& config, bool modelsReady,
                           float v2, float v1se);
 bool adaptiveSuspicious(const LivenessEvidence& evidence, const LivenessConfig& config);
+const char* adaptiveSuspicionReason(const LivenessEvidence& evidence, const LivenessConfig& config);
+bool adaptivePassivePassed(const PassiveTracker& passive, const LivenessConfig& config);
 bool confidentIdentity(const GalleryMatch& match, float threshold);
 
 struct FaceSizeResult {

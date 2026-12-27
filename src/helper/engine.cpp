@@ -485,6 +485,9 @@ int RunHelper(const HelperOptions& options) {
         int faceFrames = 0;
         int embedded = 0;
         bool anyDark = false;
+        int missedFaces = 0;
+        int multipleFaces = 0;
+        int embeddingFailures = 0;
 
         FrameGrabber grabber(camera);
         while (true) {
@@ -516,14 +519,16 @@ int RunHelper(const HelperOptions& options) {
             bool multiple = false;
             if (!DetectFace(*detector, frame, &faceRow, &dark, &multiple)) {
                 if (checkLiveness && faceFrames > 0) {
-                    liveness->markUncertain();
+                    liveness->interruptPassive();
+                    if (++missedFaces >= 5) {
+                        liveness->markUncertain("face_lost");
+                    }
                 }
                 processMs += MsSince(frameStart);
                 continue;
             }
-            if (checkLiveness && multiple) {
-                liveness->markUncertain();
-            }
+            missedFaces = 0;
+            multipleFaces = multiple ? multipleFaces + 1 : 0;
             anyDark = anyDark || dark;
             ++faceFrames;
             if (firstFaceMs < 0) {
@@ -552,7 +557,10 @@ int RunHelper(const HelperOptions& options) {
                         PrintProgress(static_cast<int>(samples.size()), target);
                     }
                 } else if (checkLiveness) {
-                    liveness->markUncertain();
+                    liveness->interruptPassive();
+                    if (++embeddingFailures >= 3) {
+                        liveness->markUncertain("face_features_failed");
+                    }
                 }
             }
             const bool enough = static_cast<int>(samples.size()) >= target;
@@ -563,6 +571,12 @@ int RunHelper(const HelperOptions& options) {
                     break;
                 }
                 continue;
+            }
+            if (multiple) {
+                liveness->interruptPassive();
+                if (multipleFaces >= 2) {
+                    liveness->markUncertain("multiple_faces");
+                }
             }
             liveness->addFrame(frame, faceRow, MsSince(started));
             if (liveness->takePrompt()) {

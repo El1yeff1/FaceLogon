@@ -1304,26 +1304,20 @@ void testAdaptiveChallenge() {
     CHECK(!facelogon::decideLiveness(facelogon::LivenessEvidence{}, config).passed);
 
     std::vector<facelogon::LivenessEvidence> suspicious;
-    suspicious.push_back(adaptiveEvidence(0.92f, 0.84f));
-    suspicious.push_back(adaptiveEvidence(0.99f, 0.84f));
-    {
-        auto e = confident;
-        facelogon::recordAdaptiveScores(e, config, true, 1.0f, 0.85f);
-        e.passive.add(0.925f, config);
-        ++e.frames;
-        ++e.moireChecks;
-        suspicious.push_back(e);
-    }
-    { auto e = confident; e.screenFrameHits = 1; suspicious.push_back(e); }
+    suspicious.push_back(adaptiveEvidence(0.90f, 0.79f));
+    suspicious.push_back(adaptiveEvidence(0.99f, 0.79f));
+    suspicious.push_back(adaptiveEvidence(1.0f, 0.74f));
+    { auto e = confident; e.screenFrameHits = 2; suspicious.push_back(e); }
     { auto e = confident; e.moire = 0.26f; suspicious.push_back(e); }
-    { auto e = confident; e.tooCloseHits = 1; suspicious.push_back(e); }
-    { auto e = confident; e.tooFarHits = 1; suspicious.push_back(e); }
+    { auto e = confident; e.tooCloseHits = 2; suspicious.push_back(e); }
+    { auto e = confident; e.tooFarHits = 2; suspicious.push_back(e); }
     { auto e = confident; e.brightnessJump = true; suspicious.push_back(e); }
     { auto e = confident; e.uncertain = true; suspicious.push_back(e); }
     {
         auto e = confident;
         e.planarity.verified = true;
         e.planarity.planar = true;
+        e.planarHits = 3;
         suspicious.push_back(e);
     }
     for (auto e : suspicious) {
@@ -1395,7 +1389,8 @@ void testAdaptiveChallenge() {
         undecided.passive.add(0.89f, config);
     }
     CHECK(!facelogon::decideLiveness(undecided, config).passed);
-    CHECK(facelogon::passiveStep(undecided, config, config.passiveWindowMs) == PassiveStep::NeedChallenge);
+    CHECK(facelogon::passiveStep(undecided, config, config.passiveWindowMs) == PassiveStep::Wait);
+    CHECK(facelogon::passiveStep(undecided, config, 3000) == PassiveStep::NeedChallenge);
 
     facelogon::GalleryMatch match;
     CHECK(!facelogon::confidentIdentity(match, config.realThreshold));
@@ -1427,6 +1422,122 @@ void testAdaptiveChallenge() {
     CHECK(!facelogon::decideLiveness(confident, always).passed);
 }
 
+void addAdaptiveFrame(facelogon::LivenessEvidence& e, float v2, float v1se) {
+    const facelogon::LivenessConfig config;
+    ++e.frames;
+    e.passive.add(facelogon::combineAntispoofScores(v2, v1se, config), config);
+    facelogon::recordAdaptiveScores(e, config, true, v2, v1se);
+    if (e.frames % 2 == 1) {
+        ++e.screenChecks;
+    }
+    ++e.moireChecks;
+}
+
+void testAdaptiveTransientFrames() {
+    using facelogon::PassiveStep;
+    const facelogon::LivenessConfig config;
+
+    // Normal differences between the two models should not ask for movement.
+    const auto normal = adaptiveEvidence(0.99f, 0.89f, 5);
+    CHECK(facelogon::passiveStep(normal, config, 300) == PassiveStep::Pass);
+    const auto moderate = adaptiveEvidence(0.98f, 0.84f, 5);
+    CHECK(facelogon::passiveStep(moderate, config, 300) == PassiveStep::Pass);
+    const auto belowMean = adaptiveEvidence(0.92f, 0.84f, 5);
+    CHECK(!facelogon::decideLiveness(belowMean, config).passed);
+    CHECK(facelogon::passiveStep(belowMean, config, 3000) == PassiveStep::NeedChallenge);
+
+    // Isolated low frames observed in genuine scans.
+    for (float low : {0.676f, 0.516f, 0.330f, 0.161f}) {
+        auto e = adaptiveEvidence(0.98f, 0.97f, 1);
+        addAdaptiveFrame(e, low, low);
+        CHECK(!facelogon::decideLiveness(e, config).passed);
+        CHECK(facelogon::passiveStep(e, config, 1300) == PassiveStep::Wait);
+        for (int i = 0; i < 7; ++i) {
+            addAdaptiveFrame(e, 0.98f, 0.97f);
+            CHECK(facelogon::passiveStep(e, config, 1300) == PassiveStep::Wait);
+        }
+        addAdaptiveFrame(e, 0.98f, 0.97f);
+        if (e.passive.meanScore() < config.realMean) {
+            CHECK(facelogon::passiveStep(e, config, 1500) == PassiveStep::Wait);
+            addAdaptiveFrame(e, 0.98f, 0.97f);
+        }
+        CHECK(facelogon::passiveStep(e, config, 1500) == PassiveStep::Pass);
+        CHECK(!e.challengeUsed);
+    }
+
+    // A single screen, proximity or planarity indication only delays acceptance.
+    for (int kind = 0; kind < 4; ++kind) {
+        auto e = adaptiveEvidence();
+        if (kind == 0) e.screenFrameHits = 1;
+        if (kind == 1) e.tooCloseHits = 1;
+        if (kind == 2) e.tooFarHits = 1;
+        if (kind == 3) {
+            e.planarity.verified = true;
+            e.planarity.planar = true;
+            e.planarHits = 1;
+        }
+        CHECK(!facelogon::adaptiveSuspicious(e, config));
+        for (int i = 0; i < 3; ++i) addAdaptiveFrame(e, 0.98f, 0.97f);
+        CHECK(facelogon::passiveStep(e, config, 500) == PassiveStep::Pass);
+    }
+
+    // Repeated weak frames still require a challenge.
+    auto repeated = adaptiveEvidence(0.98f, 0.97f, 2);
+    for (int i = 0; i < 3; ++i) addAdaptiveFrame(repeated, 0.90f, 0.78f);
+    CHECK(facelogon::adaptiveSuspicious(repeated, config));
+    CHECK(std::string(facelogon::adaptiveSuspicionReason(repeated, config)) == "uncertain_liveness");
+    CHECK(facelogon::passiveStep(repeated, config, 1200) == PassiveStep::NeedChallenge);
+
+    auto alternating = facelogon::LivenessEvidence{};
+    for (int i = 0; i < 12; ++i) {
+        if (i % 2 == 0) addAdaptiveFrame(alternating, 0.99f, 0.99f);
+        else addAdaptiveFrame(alternating, 0.90f, 0.78f);
+    }
+    CHECK(facelogon::adaptiveSuspicious(alternating, config));
+    CHECK(!facelogon::decideLiveness(alternating, config).passed);
+
+    // Several low frames remain rejected, even if later frames look live.
+    auto manyLow = facelogon::LivenessEvidence{};
+    for (int i = 0; i < 4; ++i) {
+        addAdaptiveFrame(manyLow, 0.40f, 0.40f);
+        for (int j = 0; j < 10; ++j) addAdaptiveFrame(manyLow, 0.99f, 0.99f);
+    }
+    CHECK(!facelogon::decideLiveness(manyLow, config).passed);
+    manyLow.challengeUsed = true;
+    manyLow.challengePassed = true;
+    manyLow.planarity.verified = true;
+    manyLow.depthHits = 2;
+    CHECK(!facelogon::decideLiveness(manyLow, config).passed);
+
+    // The recorded unknown face had a mean liveness of 0.409.
+    auto unknown = facelogon::LivenessEvidence{};
+    for (int i = 0; i < 20; ++i) {
+        if (i % 3 == 0) addAdaptiveFrame(unknown, 0.70f, 0.70f);
+        else addAdaptiveFrame(unknown, 0.30f, 0.30f);
+    }
+    addAdaptiveFrame(unknown, 0.70f, 0.70f);
+    CHECK(!facelogon::decideLiveness(unknown, config).passed);
+    CHECK(facelogon::passiveStep(unknown, config, 3000) == PassiveStep::Wait);
+    facelogon::GalleryMatch unknownMatch;
+    unknownMatch.index = 0;
+    unknownMatch.score = 0.172258f;
+    CHECK(!facelogon::confidentIdentity(unknownMatch, facelogon::kDefaultThreshold));
+
+    // Other modes keep their original rule for low frames.
+    auto legacy = adaptiveEvidence(0.98f, 0.97f, 1);
+    addAdaptiveFrame(legacy, 0.33f, 0.33f);
+    for (int i = 0; i < 10; ++i) addAdaptiveFrame(legacy, 0.98f, 0.97f);
+    CHECK(facelogon::decideLiveness(legacy, config).passed);
+    legacy.challengeUsed = true;
+    legacy.challengePassed = true;
+    legacy.planarity.verified = true;
+    legacy.depthHits = 2;
+    facelogon::LivenessConfig always = config;
+    always.challengeMode = 2;
+    CHECK(!facelogon::decideLiveness(legacy, always).passed);
+    CHECK(facelogon::decideLiveness(legacy, config).passed);
+}
+
 }  // namespace
 
 int main() {
@@ -1452,6 +1563,7 @@ int main() {
     testSidLimits();
     testAntiSpoofV12();
     testAdaptiveChallenge();
+    testAdaptiveTransientFrames();
     std::cout << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;
 }

@@ -265,6 +265,12 @@ void LivenessProbe::StartChallenge() {
     tracking_ = false;
     bestPeak_ = -1.f;
     if (config_.challengeMode == 3) {
+        const char* reason = facelogon::adaptiveSuspicionReason(evidence_, config_);
+        challengeReason_ = reason[0] != '\0' ? reason : "passive_timeout";
+        wchar_t line[256];
+        swprintf_s(line, L"challenge started reason=%hs frames=%d weak_frames=%d low_frames=%d",
+                   challengeReason_, evidence_.frames, evidence_.weakModelFrames, evidence_.passive.lowFrames);
+        facelogon::win::LogLine(L"helper", line);
         evidence_.planarity = facelogon::PlanarityResult{};
         evidence_.depthHits = 0;
         evidence_.uncertain = true;
@@ -384,6 +390,9 @@ void LivenessProbe::TrackAndMeasure(const cv::Mat& gray, bool measure) {
         return;
     }
     const bool solid = !measured.planar;
+    if (!solid) {
+        ++evidence_.planarHits;
+    }
     const bool haveSolid = evidence_.planarity.verified && !evidence_.planarity.planar;
     if (solid) {
         ++evidence_.depthHits;
@@ -422,8 +431,14 @@ void LivenessProbe::addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::
     }
     if (config_.challengeMode == 3) {
         facelogon::recordAdaptiveScores(evidence_, config_, modelsReady(), v2, v1se);
-        if (faceSize.clipped || !facelogon::headPose(LandmarksFromRow(faceRow)).valid) {
-            evidence_.uncertain = true;
+        // A face near the image edge is already checked by the proximity test.
+        if (!facelogon::headPose(LandmarksFromRow(faceRow)).valid) {
+            interruptPassive();
+            if (++invalidPoseStreak_ >= 3) {
+                markUncertain("invalid_pose");
+            }
+        } else {
+            invalidPoseStreak_ = 0;
         }
     }
 
@@ -474,9 +489,6 @@ void LivenessProbe::addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::
     evidence_.motion = facelogon::evaluateMotion(marks_, config_);
     const float eye = facelogon::headPose(marks).eyeDistance * shrink;
 
-    if (config_.challengeMode == 3 && facelogon::adaptiveSuspicious(evidence_, config_)) {
-        evidence_.uncertain = true;
-    }
     float progress = 0.f;
     if (!tracker_) {
         // Passive phase: depth from the small natural movements of the head.
@@ -484,6 +496,9 @@ void LivenessProbe::addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::
             StartTracking(gray, face, eye);
         } else {
             TrackAndMeasure(gray, true);
+        }
+        if (config_.challengeMode == 3 && facelogon::adaptiveSuspicious(evidence_, config_)) {
+            markUncertain(facelogon::adaptiveSuspicionReason(evidence_, config_));
         }
         step_ = facelogon::passiveStep(evidence_, config_, timeMs - firstFaceMs_);
         if (step_ == facelogon::PassiveStep::NeedChallenge) {
@@ -554,18 +569,19 @@ std::wstring LivenessProbe::summary() const {
     const auto v = verdict();
     const auto& p = evidence_.passive;
     const auto& d = evidence_.planarity;
-    wchar_t line[768];
+    wchar_t line[1024];
     swprintf_s(line,
                L"liveness %ls reason=%hs | models v2=%d v1se=%d real mean=%.3f min=%.3f best_streak=%d spoof_streak=%d "
                L"frames=%d | challenge=%hs state=%hs reason=%hs peak=%.3f | depth verified=%d planar=%d points=%d "
                L"parallax=%.4f noise_ratio=%.2f noise_px=%.2f hits=%d | path=%hs | screen_hits=%d/%d moire=%.3f | landmarks turn=%.3f "
-               L"nonrigid=%.3f",
+               L"nonrigid=%.3f | challenge_trigger=%hs weak_frames=%d low_frames=%d close=%d far=%d flash=%d",
                v.passed ? L"pass" : L"fail", v.reason, haveV2_ ? 1 : 0, haveV1se_ ? 1 : 0, p.meanScore(),
                p.frames > 0 ? p.minScore : 0.f, p.bestRealStreak, p.spoofStreak, evidence_.frames,
                haveChallenge_ ? facelogon::challengeName(challenge_) : "none",
                tracker_ ? StateName(tracker_->state()) : "none", tracker_ ? tracker_->failure() : "",
                tracker_ ? tracker_->peak() : 0.f, d.verified ? 1 : 0, d.planar ? 1 : 0, d.points, d.parallax,
                d.noiseRatio, peakNoise_, evidence_.depthHits, tracker_ ? "challenge" : "passive", evidence_.screenFrameHits, evidence_.frames, evidence_.moire,
-               evidence_.motion.turn, evidence_.motion.nonRigid);
+               evidence_.motion.turn, evidence_.motion.nonRigid, challengeReason_, evidence_.weakModelFrames,
+               p.lowFrames, evidence_.tooCloseHits, evidence_.tooFarHits, evidence_.brightnessJump ? 1 : 0);
     return line;
 }

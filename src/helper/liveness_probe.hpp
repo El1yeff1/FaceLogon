@@ -32,12 +32,22 @@ public:
     // True once, when the scan starts asking for a head movement.
     bool takePrompt();
     bool challengeStarted() const { return tracker_ != nullptr; }
-    void markUncertain() {
+    void markUncertain(const char* reason = "uncertain_face") {
         if (config_.challengeMode == 3) {
+            if (evidence_.suspicion[0] == '\0') {
+                evidence_.suspicion = reason;
+            }
             evidence_.uncertain = true;
         }
     }
-    void requireChallenge() {
+    void interruptPassive() {
+        if (config_.challengeMode == 3) {
+            evidence_.confidentStreak = 0;
+            evidence_.passiveInterrupted = true;
+        }
+    }
+    void requireChallenge(const char* reason = "borderline_identity") {
+        markUncertain(reason);
         evidence_.uncertain = true;
         StartChallenge();
     }
@@ -89,4 +99,6 @@ private:
     int frameIndex_ = 0;
     bool promptPending_ = false;
     facelogon::PassiveStep step_ = facelogon::PassiveStep::Wait;
+    int invalidPoseStreak_ = 0;
+    const char* challengeReason_ = "none";
 };
