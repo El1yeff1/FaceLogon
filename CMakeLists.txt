@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(FaceLogon VERSION 1.2.0 LANGUAGES CXX)
+project(FaceLogon VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -116,6 +116,7 @@ if(WIN32)
                 src/helper/main.cpp
                 src/helper/engine.cpp
                 src/helper/liveness_probe.cpp
+                src/helper/presentation.cpp
                 src/helper/helper.rc
             )
             # Static OpenCV is built with the static CRT. The official OpenCV DLL is /MD.
@@ -151,4 +152,19 @@ if(WIN32)
             message(WARNING "OpenCV was not found. FaceLogonHelper will not be built. Pass -DOpenCV_DIR= to the OpenCV build directory.")
         endif()
     endif()
+endif()
+
+if(WIN32 AND BUILD_TESTING AND FACELOGON_BUILD_HELPER AND OpenCV_FOUND)
+    add_executable(facelogon_image_tests src/tests/test_images.cpp src/helper/liveness_probe.cpp src/helper/presentation.cpp)
+    target_include_directories(facelogon_image_tests PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/core/include ${OpenCV_INCLUDE_DIRS})
+    if(DEFINED OpenCV_SHARED AND NOT OpenCV_SHARED)
+        target_link_libraries(facelogon_image_tests PRIVATE facelogon_core_mt facelogon_win_mt ${OpenCV_LIBS})
+        set_property(TARGET facelogon_image_tests PROPERTY MSVC_RUNTIME_LIBRARY ${FACELOGON_RT_MT})
+    else()
+        target_link_libraries(facelogon_image_tests PRIVATE facelogon_core_md facelogon_win_md ${OpenCV_LIBS})
+        set_property(TARGET facelogon_image_tests PROPERTY MSVC_RUNTIME_LIBRARY ${FACELOGON_RT_MD})
+    endif()
+    target_link_libraries(facelogon_image_tests PRIVATE ${FACELOGON_WIN_LIBS})
+    target_compile_options(facelogon_image_tests PRIVATE /W4 /EHsc /utf-8)
+    target_compile_definitions(facelogon_image_tests PRIVATE UNICODE _UNICODE)
 endif()

@@ -28,11 +28,11 @@ FaceLogon adds a **Face unlock** tile to the Windows 10 and 11 sign-in and lock 
 ## Features
 
 - **Face unlock** on the sign-in and lock screens, typically within a couple of seconds.
-- **Multi-layer anti-photo protection (v1.2.0)**: random active head-turn challenge in uncertain cases, dual-model MiniFASNet V2 + V1SE consensus (both models must independently pass), 3D optical-flow parallax check, face distance/size bounds (blocks close-up phone screens filling the frame), phone bezel detection, moiré screen-grid detection, and sudden screen-flash detection.
-- **Head-turn challenge when needed**: if the face clearly matches and both liveness models confidently see a real face, no head movement is needed. If the face match or liveness is uncertain, the tile asks for a small random head movement (left, right, or up) and verifies 3D parallax.
+- **Multi-layer anti-spoofing (v1.3.0)**: two MiniFASNet models, an additional face crop, natural 3D movement, blink and smile detection, partial phone-border detection, periodic screen-pattern detection, comparison of face and surrounding movement, and brightness checks.
+- **Comfortable sign-in**: look at the camera normally. FaceLogon accepts natural small movements, a blink, or a slight smile. The default mode does not ask you to turn your head.
 - **10 second scan limit**: the camera turns off after 10 seconds without a match. Click the tile to try again.
 - **Up to 3 face samples** per account, for example with and without glasses.
-- **Live face map**: real-time webcam view in the FaceLogon app showing the YuNet face box, animated 5-point landmarks, head pose, MiniFASNet V2 + V1SE anti-spoofing scores, and live SFace similarity/L2 distance against your enrolled or pinned face.
+- **Verification view**: shows the same liveness checks used for sign-in, with up to 150 actual points tracked on the face and the current status of each check.
 - **Scan animation**: a small panel slides down from the top of the screen while the scan runs and shows a check or a cross.
 - **Your password always works**: FaceLogon never hides the password or PIN tiles.
 - **Protected storage**: the Windows password is kept as an LSA secret that only SYSTEM can read. Face data is readable only by SYSTEM and administrators.
@@ -53,7 +53,7 @@ flowchart LR
 ```
 
 1. When you choose the Face unlock tile, the credential provider starts a small helper process. The camera work happens there, so a camera or driver problem cannot crash the sign-in screen.
-2. The helper finds your face with **YuNet**. Two **MiniFASNet** networks score whether it is a live face or a print or screen. Tracked points on the face show whether it moves like a real 3D head or like a flat picture. **SFace** turns the face into a 128-number embedding.
+2. The helper finds your face with **YuNet**. Two **MiniFASNet** networks score whether it is a live face or a print or screen. Additional checks look for screens and photos. The scan also needs natural 3D movement, a blink, or a slight smile. **SFace** turns the face into a 128-number embedding.
 3. The credential provider compares the embedding with your enrolled samples. On a match it hands the stored password to Windows, which signs you in.
 
 ## Built with
@@ -73,7 +73,7 @@ flowchart LR
 
 ## Install
 
-1. Download **FaceLogon-1.2.0-x64-setup.exe** from the [latest release](https://github.com/El1yeff1/FaceLogon/releases/latest).
+1. Download **FaceLogon-1.3.0-x64-setup.exe** from the [latest release](https://github.com/El1yeff1/FaceLogon/releases/latest).
 2. Run it and approve the administrator prompt.
 3. Open **FaceLogon** from the Start menu (setup can open it for you).
 4. Type your Windows password and click **Enroll face**. Look at the camera for a few seconds.
@@ -88,11 +88,17 @@ For a Microsoft account, type the account password, not the PIN. A passwordless 
 
 In the FaceLogon window:
 
-- **Live face map** opens a resizable real-time diagnostic window showing the webcam feed, YuNet bounding box and 5 landmarks, MiniFASNet V2 & V1SE anti-spoofing scores, and live SFace match score and L2 distance.
+- **Verification view** opens a resizable real-time window showing the tracked face points, liveness checks, and SFace match score and L2 distance.
 - **Test recognition** runs a scan and shows the match score and the liveness result, with the same scan animation as the sign-in screen.
 - **Add face sample** stores another sample (up to 3). **Clear extra samples** keeps only the first one.
 - **Update password** replaces the stored password after you change your Windows password.
 - **Disable face unlock** hides the tile for every account on the PC.
+
+## Upgrade
+
+Run the new installer over the existing installation. Enrolled faces and existing settings are preserved. Uninstalling FaceLogon removes enrolled faces.
+
+See `RELEASE_NOTES.md` for the changes in this version.
 
 ## Uninstall
 
@@ -133,7 +139,7 @@ All values are optional DWORDs under `HKLM\SOFTWARE\FaceLogon`. Missing or out-o
 | `ThresholdMilli` | 363 | Face match threshold (cosine similarity × 1000) |
 | `ScanTimeoutSeconds` | 10 | Longest time one scan may run (3–60) |
 | `RequireLiveness` | 1 | `0` turns off all anti-spoofing checks (not recommended) |
-| `ChallengeMode` | 2 | Head movement: `0` never, `1` only when needed, `2` always (default in v1.2.0) |
+| `ChallengeMode` | 3 | Default `3`: natural movement, blinking or smiling, without head-turn prompts. `0`: never ask for head movement. `1`: legacy adaptive mode. `2`: always ask for head movement. |
 | `ShowScanAnimation` | 1 | `0` hides the scan animation |
 | `CameraIndex` | 0 | Which camera to use |
 | `CameraMirrored` | 0 | `1` if left and right come out swapped |
@@ -145,10 +151,10 @@ All values are optional DWORDs under `HKLM\SOFTWARE\FaceLogon`. Missing or out-o
 | Value | Default | Meaning |
 | --- | --- | --- |
 | `LivenessRealMeanMilli` | 900 | Average anti-spoofing score the scan needs (× 1000) |
-| `LivenessRealFloorMilli` | 650 | Lowest score any single frame may have (plus `LivenessMinModelMilli` = 750 per model) |
+| `LivenessRealFloorMilli` | 650 | Lowest normal score for a frame (× 1000). The default mode can recover from a few isolated low frames if the remaining frames are strong. Each model also has its own minimum, `LivenessMinModelMilli` = 750. |
 | `LivenessRealMilli` / `LivenessRealFrames` | 850 / 5 | Score and run of frames that count as live |
 | `LivenessSpoofMilli` / `LivenessSpoofFrames` | 300 / 8 | Score and run of frames that end the scan as a spoof |
-| `LivenessPassiveWindowMs` | 1200 | Time the quick checks get before a head movement is asked for |
+| `LivenessPassiveWindowMs` | 1200 | Time before the app suggests a natural blink or smile in the default mode |
 | `LivenessPassiveDepthHits` | 2 | Depth readings needed without a head movement |
 | `LivenessParallaxMilli` / `LivenessNoiseRatioMilli` | 18 / 2200 | Depth check limits (plus `LivenessMaxFaceHeightMilli` = 620, `LivenessMoireMilli` = 350) |
 | `LivenessChallengeTimeMs` | 7000 | Time allowed for the head movement |
@@ -161,7 +167,7 @@ All values are optional DWORDs under `HKLM\SOFTWARE\FaceLogon`. Missing or out-o
 
 Please read this before you rely on it.
 
-- **An RGB webcam is not an infrared Face ID camera.** FaceLogon rejects printed photos and photos or videos on a phone with good margins, but a high-quality curved screen, a well-made 3D mask or a determined attacker may still get through. Use it for convenience, not for high-security accounts.
+- **An RGB webcam is not an infrared Face ID camera.** Version 1.3.0 fixes a weakness that allowed a phone photo held close to the camera to unlock the computer when the anti-spoofing models gave it high scores. FaceLogon now requires additional evidence of a live face. A high-quality replay, a well-made 3D mask, or other presentation attacks may still get through. Use it for convenience, not for high-security accounts.
 - FaceLogon stores your Windows password so it can sign you in. It is an LSA private secret named `L$FaceLogon-<account SID>` that only SYSTEM can read. Anyone who is already an administrator on the PC can read or replace what SYSTEM can.
 - Face embeddings are stored in `%ProgramData%\FaceLogon\users`, readable only by SYSTEM and administrators.
 - One person cannot enroll as another without that person's Windows password.
@@ -177,8 +183,16 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 The script downloads OpenCV 4.10.0, the ONNX models (checked by SHA-256) and NSIS 3.10, builds and runs the unit tests, builds the Release binaries, and writes:
 
-- `release\FaceLogon-1.2.0-x64-setup.exe`, the installer
-- `release\FaceLogon-1.2.0-x64.zip`, a portable copy that installs with `install.ps1` from an elevated PowerShell
+- `release\FaceLogon-1.3.0-x64-setup.exe`, the installer
+- `release\FaceLogon-1.3.0-x64.zip`, a portable copy that installs with `install.ps1` from an elevated PowerShell
+
+Optional offline image tests use locally supplied images and do not open the camera:
+
+```powershell
+.\build\Release\facelogon_image_tests.exe C:\path\to\models C:\path\to\images
+```
+
+The image directory must contain `image_T1.jpg` (a live sample) and `image_F1.jpg` and `image_F2.jpg` (spoof samples).
 
 The credential provider and the enrollment app link the static C runtime and only Windows libraries, so nothing heavy is loaded into the sign-in screen. All camera and OpenCV work runs in `FaceLogonHelper.exe`.
 

@@ -374,6 +374,10 @@ ActionResult Capture(bool enroll, const std::wstring& output, ProgressFn progres
     }
     launch.timeoutMs = enroll ? 40000 : static_cast<DWORD>(facelogon::scanWatchdogMs(settings.scanTimeoutSec)) + 3000u;
     launch.onLine = [progress, enroll](const std::string& line) {
+        if (line.rfind("FACELOGON_PROMPT natural=blink", 0) == 0 && progress) {
+            progress(L"Blink naturally or smile slightly to finish the check.");
+            return;
+        }
         if (line.rfind("FACELOGON_PROMPT challenge=", 0) == 0 && progress) {
             facelogon::Challenge asked = facelogon::Challenge::Left;
             std::string name = line.substr(27);

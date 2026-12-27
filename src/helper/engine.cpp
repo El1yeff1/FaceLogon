@@ -583,6 +583,9 @@ int RunHelper(const HelperOptions& options) {
                 std::cout << "FACELOGON_PROMPT challenge=" << facelogon::challengeName(liveness->challenge()) << "\n"
                           << std::flush;
             }
+            if (liveness->takeNaturalPrompt()) {
+                std::cout << "FACELOGON_PROMPT natural=blink\n" << std::flush;
+            }
             verdict = liveness->verdict();
             processMs += MsSince(frameStart);
             if (faceChanged) {
@@ -591,10 +594,17 @@ int RunHelper(const HelperOptions& options) {
             }
             if (enough && verdict.passed) {
                 if (options.liveness.challengeMode == 3 && !liveness->challengeStarted() &&
+                    !liveness->naturalIdentityRequested() &&
                     !options.identityEvents.empty()) {
                     const auto reply = CheckIdentity(options.identityEvents, samples, cancel);
                     if (reply == IdentityReply::Challenge) {
                         liveness->requireChallenge();
+                        if (liveness->naturalIdentityRequested()) {
+                            if (liveness->takeNaturalPrompt()) {
+                                std::cout << "FACELOGON_PROMPT natural=blink\n" << std::flush;
+                            }
+                            continue;
+                        }
                         if (liveness->takePrompt()) {
                             std::cout << "FACELOGON_PROMPT challenge="
                                       << facelogon::challengeName(liveness->challenge()) << "\n" << std::flush;
@@ -763,6 +773,7 @@ int RunLiveStream(const HelperOptions& options) {
 
         FrameGrabber grabber(camera);
         auto lastFpsTick = Clock::now();
+        long long liveFinishedMs = -1;
         int fpsFrames = 0;
         float currentFps = 0.f;
 
@@ -808,7 +819,15 @@ int RunLiveStream(const HelperOptions& options) {
             const auto tDet0 = Clock::now();
             cv::Mat faceRow;
             bool dark = false;
-            const bool found = DetectFace(*detector, frame, &faceRow, &dark);
+            bool multiple = false;
+            const bool found = DetectFace(*detector, frame, &faceRow, &dark, &multiple);
+            if (liveness && multiple) {
+                liveness->markUncertain("multiple_faces");
+            }
+            if (liveness && !found && liveFinishedMs >= 0) {
+                liveness->resetScan();
+                liveFinishedMs = -1;
+            }
             hdr.detectMs = static_cast<float>(std::chrono::duration<double, std::milli>(Clock::now() - tDet0).count());
             if (dark) {
                 hdr.flags |= facelogon::win::kLiveFlagLowLight;
@@ -858,13 +877,16 @@ int RunLiveStream(const HelperOptions& options) {
 
                 if (liveness && liveness->modelsReady()) {
                     const auto tLive0 = Clock::now();
-                    float v2 = 0.f;
-                    float v1se = 0.f;
-                    hdr.livenessCombined = liveness->passiveScore(frame, faceRow, &v2, &v1se);
-                    hdr.livenessV2 = v2;
-                    hdr.livenessV1se = v1se;
                     const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+                    if (liveFinishedMs >= 0 && nowMs - liveFinishedMs >= 1500) {
+                        liveness->resetScan();
+                        liveFinishedMs = -1;
+                    }
                     liveness->addFrame(frame, faceRow, nowMs);
+                    liveness->fillLive(&hdr);
+                    if (liveFinishedMs < 0 && (liveness->verdict().passed || liveness->settled())) {
+                        liveFinishedMs = nowMs;
+                    }
                     hdr.parallax = liveness->lastParallax();
                     hdr.moire = liveness->lastMoire();
                     if (liveness->depthVerified()) {

@@ -263,6 +263,7 @@ void LivenessProbe::StartChallenge() {
     promptPending_ = true;
     // Depth is measured again around the head movement.
     tracking_ = false;
+    displayPoints_.clear();
     bestPeak_ = -1.f;
     if (config_.challengeMode == 3) {
         const char* reason = facelogon::adaptiveSuspicionReason(evidence_, config_);
@@ -322,7 +323,9 @@ void LivenessProbe::StartTracking(const cv::Mat& gray, const cv::Rect& face, flo
     inner.height = face.height * 85 / 100;
     inner &= cv::Rect(0, 0, gray.cols, gray.rows);
     basePoints_.clear();
+    displayPoints_.clear();
     if (inner.width < 16 || inner.height < 16) {
+        tracking_ = false;
         return;
     }
     cv::Mat mask = cv::Mat::zeros(gray.size(), CV_8U);
@@ -330,6 +333,7 @@ void LivenessProbe::StartTracking(const cv::Mat& gray, const cv::Rect& face, flo
     cv::goodFeaturesToTrack(gray, basePoints_, 150, 0.002, 3.0, mask, 3);
     if (basePoints_.size() < 8) {
         basePoints_.clear();
+        tracking_ = false;
         return;
     }
     cv::cornerSubPix(gray, basePoints_, cv::Size(5, 5), cv::Size(-1, -1),
@@ -338,6 +342,12 @@ void LivenessProbe::StartTracking(const cv::Mat& gray, const cv::Rect& face, flo
     lastPoints_ = basePoints_;
     baseEye_ = eyeDistance;
     tracking_ = true;
+    for (const auto& p : basePoints_) {
+        if (displayPoints_.size() >= facelogon::win::kLiveMaxPoints) break;
+        const float x = p.x / static_cast<float>(gray.cols);
+        const float y = p.y / static_cast<float>(gray.rows);
+        displayPoints_.push_back(facelogon::win::LiveTrackPoint{x, y, x, y});
+    }
 }
 
 void LivenessProbe::TrackAndMeasure(const cv::Mat& gray, bool measure) {
@@ -358,6 +368,7 @@ void LivenessProbe::TrackAndMeasure(const cv::Mat& gray, bool measure) {
     std::vector<facelogon::Point> from;
     std::vector<facelogon::Point> to;
     std::vector<float> fb;
+    displayPoints_.clear();
     for (std::size_t i = 0; i < basePoints_.size(); ++i) {
         if (!okForward[i] || !okBackward[i]) {
             continue;
@@ -367,6 +378,13 @@ void LivenessProbe::TrackAndMeasure(const cv::Mat& gray, bool measure) {
             continue;
         }
         lastPoints_[i] = forward[i];
+        if (displayPoints_.size() < facelogon::win::kLiveMaxPoints) {
+            displayPoints_.push_back(facelogon::win::LiveTrackPoint{
+                forward[i].x / static_cast<float>(gray.cols),
+                forward[i].y / static_cast<float>(gray.rows),
+                basePoints_[i].x / static_cast<float>(gray.cols),
+                basePoints_[i].y / static_cast<float>(gray.rows)});
+        }
         from.push_back(facelogon::Point{basePoints_[i].x, basePoints_[i].y});
         to.push_back(facelogon::Point{forward[i].x, forward[i].y});
         fb.push_back(e);
@@ -374,6 +392,7 @@ void LivenessProbe::TrackAndMeasure(const cv::Mat& gray, bool measure) {
     if (static_cast<int>(from.size()) < std::max(8, config_.minTrackPoints)) {
         // Too many points lost; start again from this frame.
         tracking_ = false;
+        displayPoints_.clear();
         return;
     }
     if (!measure) {
@@ -429,6 +448,10 @@ void LivenessProbe::addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::
     if (modelsReady()) {
         evidence_.passive.add(real, config_);
     }
+    lastV2_ = v2;
+    lastV1se_ = v1se;
+    lastCombined_ = real;
+    evidence_.elapsedMs = timeMs - firstFaceMs_;
     if (config_.challengeMode == 3) {
         facelogon::recordAdaptiveScores(evidence_, config_, modelsReady(), v2, v1se);
         // A face near the image edge is already checked by the proximity test.
@@ -482,6 +505,61 @@ void LivenessProbe::addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::
     }
 
     const auto marks = LandmarksFromRow(faceRow);
+    if (config_.naturalLiveness && config_.challengeMode > 0) {
+        if (faceSize.heightRatio >= 0.45f || faceSize.areaRatio >= 0.25f) {
+            ++evidence_.nearHits;
+        }
+        const auto facial = facial_.analyze(gray, [&] {
+            facelogon::Landmarks5 scaled = marks;
+            for (auto& p : scaled.p) {
+                p.x *= shrink;
+                p.y *= shrink;
+            }
+            return scaled;
+        }());
+        facialMotion_.add(facial, timeMs);
+        evidence_.blinks = facialMotion_.blinks();
+        evidence_.smiles = facialMotion_.smiles();
+        evidence_.eyesClosed = facialMotion_.eyesClosed();
+
+        if ((frameIndex_ % 2) == 1) {
+            if (config_.rejectScreenFrame) {
+                ++evidence_.partialBorderChecks;
+                if (PartialDeviceBorder(gray, face)) {
+                    ++evidence_.partialBorderHits;
+                }
+            }
+            const float periodic = PeriodicScreenScore(frame, FaceRect(faceRow));
+            periodicSum_ += periodic;
+            ++evidence_.periodicChecks;
+            if (periodic >= 0.20f) {
+                ++evidence_.periodicHits;
+            }
+        }
+        const float eyeDistance = facelogon::headPose(marks).eyeDistance * shrink;
+        if (context_.update(gray, face, eyeDistance)) {
+            ++evidence_.rigidContextHits;
+        }
+
+        // A second crop checks the face itself when a close phone hides its edges.
+        if (modelsReady() && (frameIndex_ % 3) == 1) {
+            const cv::Mat crop = Crop80(frame, faceRow, 1.5f);
+            if (crop.empty()) {
+                evidence_.checkFailed = true;
+            } else {
+                cv::Mat blob = cv::dnn::blobFromImage(crop, 1.0, cv::Size(80, 80));
+                v2_.setInput(blob);
+                alternateScore_ = LiveProbability(v2_.forward(), true);
+                ++evidence_.alternateChecks;
+                if (alternateScore_ < 0.50f) {
+                    ++evidence_.alternateLow;
+                    ++evidence_.alternateStreak;
+                } else {
+                    evidence_.alternateStreak = 0;
+                }
+            }
+        }
+    }
     marks_.push_back(marks);
     if (marks_.size() > kMotionWindow) {
         marks_.erase(marks_.begin());
@@ -503,6 +581,11 @@ void LivenessProbe::addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::
         step_ = facelogon::passiveStep(evidence_, config_, timeMs - firstFaceMs_);
         if (step_ == facelogon::PassiveStep::NeedChallenge) {
             StartChallenge();
+        }
+        if (facelogon::usesNaturalLiveness(config_) && step_ == facelogon::PassiveStep::Wait &&
+            timeMs - firstFaceMs_ >= 1200 && !naturalPromptSent_) {
+            naturalPromptSent_ = true;
+            naturalPromptPending_ = true;
         }
     }
     if (tracker_) {
@@ -542,6 +625,9 @@ bool LivenessProbe::settled() const {
     if (config_.challengeMode == 3 && evidence_.checkFailed) {
         return true;
     }
+    if (facelogon::presentationAttack(evidence_, config_)[0] != '\0') {
+        return true;
+    }
     if (evidence_.passive.spoofed(config_)) {
         return true;
     }
@@ -563,6 +649,9 @@ void LivenessProbe::fill(facelogon::HelperResult* result) const {
     result->turn = tracker_ ? tracker_->peak() : evidence_.motion.turn;
     result->parallax = evidence_.planarity.parallax;
     result->challengeAsked = tracker_ ? facelogon::challengeName(challenge_) : "";
+    result->naturalProof = facelogon::usesNaturalLiveness(config_) && v.passed
+                               ? facelogon::naturalProof(evidence_, config_) : "";
+    result->naturalIdentity = evidence_.naturalIdentityRequired && v.passed;
 }
 
 std::wstring LivenessProbe::summary() const {
@@ -583,5 +672,72 @@ std::wstring LivenessProbe::summary() const {
                d.noiseRatio, peakNoise_, evidence_.depthHits, tracker_ ? "challenge" : "passive", evidence_.screenFrameHits, evidence_.frames, evidence_.moire,
                evidence_.motion.turn, evidence_.motion.nonRigid, challengeReason_, evidence_.weakModelFrames,
                p.lowFrames, evidence_.tooCloseHits, evidence_.tooFarHits, evidence_.brightnessJump ? 1 : 0);
-    return line;
+    wchar_t extra[384];
+    swprintf_s(extra,
+               L" | natural=%hs blinks=%d smiles=%d near=%d partial_borders=%d periodic=%d/%.3f rigid=%d alternate=%d/%d",
+               facelogon::naturalProof(evidence_, config_), evidence_.blinks, evidence_.smiles,
+               evidence_.nearHits, evidence_.partialBorderHits, evidence_.periodicHits,
+               evidence_.periodicChecks > 0 ? periodicSum_ / static_cast<float>(evidence_.periodicChecks) : 0.f,
+               evidence_.rigidContextHits, evidence_.alternateLow, evidence_.alternateChecks);
+    return std::wstring(line) + extra;
+}
+
+void LivenessProbe::fillLive(facelogon::win::LivePacketHeader* packet) const {
+    using namespace facelogon::win;
+    const auto v = verdict();
+    packet->pointCount = static_cast<std::uint32_t>(
+        std::min<std::size_t>(displayPoints_.size(), kLiveMaxPoints));
+    for (std::uint32_t i = 0; i < packet->pointCount; ++i) {
+        packet->points[i] = displayPoints_[i];
+    }
+    packet->scanFrames = static_cast<std::uint32_t>(evidence_.frames);
+    packet->depthHits = static_cast<std::uint32_t>(evidence_.depthHits);
+    packet->planarHits = static_cast<std::uint32_t>(evidence_.planarHits);
+    packet->periodicScore = evidence_.periodicChecks > 0
+                                ? periodicSum_ / static_cast<float>(evidence_.periodicChecks) : 0.f;
+    packet->alternateScore = alternateScore_;
+    packet->livenessV2 = lastV2_;
+    packet->livenessV1se = lastV1se_;
+    packet->livenessCombined = lastCombined_;
+    if (v.passed) packet->flags |= kLiveFlagVerified;
+    if (settled() && !v.passed) packet->flags |= kLiveFlagRejected;
+    if (evidence_.blinks > 0) packet->flags |= kLiveFlagBlink;
+    if (evidence_.smiles > 0) packet->flags |= kLiveFlagSmile;
+    if (evidence_.partialBorderHits >= 2) packet->flags |= kLiveFlagPartialBorder;
+    if (evidence_.periodicHits >= 3) packet->flags |= kLiveFlagPeriodic | kLiveFlagScreenFrame;
+    if (evidence_.rigidContextHits >= 3) packet->flags |= kLiveFlagRigidContext;
+    if (v.passive && !v.spoof) packet->flags |= kLiveFlagAntiSpoofPass;
+    const char* state = v.passed ? facelogon::naturalProof(evidence_, config_) : v.reason;
+    if (v.passed && state[0] == '\0') state = "verified";
+    std::snprintf(packet->verification, sizeof(packet->verification), "%s", state);
+}
+
+void LivenessProbe::resetScan() {
+    evidence_ = facelogon::LivenessEvidence{};
+    tracker_.reset();
+    marks_.clear();
+    frameLumas_.clear();
+    moireSum_ = 0.0;
+    moireFrames_ = 0;
+    tracking_ = false;
+    baseGray_.release();
+    basePoints_.clear();
+    lastPoints_.clear();
+    displayPoints_.clear();
+    bestPeak_ = -1.f;
+    peakNoise_ = 0.f;
+    firstFaceMs_ = -1;
+    lastMs_ = 0;
+    frameIndex_ = 0;
+    promptPending_ = false;
+    step_ = facelogon::PassiveStep::Wait;
+    invalidPoseStreak_ = 0;
+    challengeReason_ = "none";
+    facial_ = FacialAnalyzer{};
+    context_ = ContextTracker{};
+    facialMotion_ = facelogon::FacialMotionTracker{};
+    periodicSum_ = 0.f;
+    alternateScore_ = -1.f;
+    naturalPromptPending_ = false;
+    naturalPromptSent_ = false;
 }

@@ -194,6 +194,9 @@ struct LivenessConfig {
     float maxBrightnessJump = 45.f;
 
     // Older landmark-only motion check. Logged, not required by default.
+    // Default adaptive mode: require natural 3D movement, a blink or a smile.
+    bool naturalLiveness = true;
+
     bool requireMotion = false;
     float minTurn = 0.07f;
     float minNonRigid = 0.025f;
@@ -322,6 +325,34 @@ struct PlanarityResult {
 PlanarityResult evaluatePlanarity(const std::vector<Point>& from, const std::vector<Point>& to, float noisePx,
                                   float eyeDistancePx, const LivenessConfig& config);
 
+struct FacialSample {
+    bool valid = false;
+    float leftEye = 0.f;
+    float rightEye = 0.f;
+    float mouth = 0.f;
+    float stable = 0.f;
+    bool leftReduced = false;
+    bool rightReduced = false;
+};
+
+// Counts localized facial changes. Whole-image changes do not count.
+class FacialMotionTracker {
+public:
+    void add(const FacialSample& sample, std::int64_t timeMs);
+    int blinks() const { return blinks_; }
+    int smiles() const { return smiles_; }
+    bool eyesClosed() const { return closed_; }
+
+private:
+    int openFrames_ = 0;
+    int blinks_ = 0;
+    int smiles_ = 0;
+    int smileFrames_ = 0;
+    bool closed_ = false;
+    bool smileActive_ = false;
+    std::int64_t closedAt_ = 0;
+};
+
 struct LivenessEvidence {
     PassiveTracker passive;
     bool challengeUsed = false;
@@ -347,6 +378,22 @@ struct LivenessEvidence {
     int planarHits = 0;
     bool passiveInterrupted = false;
     const char* suspicion = "";
+
+    std::int64_t elapsedMs = 0;
+    int blinks = 0;
+    int smiles = 0;
+    bool eyesClosed = false;
+    int nearHits = 0;
+    int partialBorderHits = 0;
+    int partialBorderChecks = 0;
+    int periodicHits = 0;
+    int periodicChecks = 0;
+    int rigidContextHits = 0;
+    int alternateChecks = 0;
+    int alternateLow = 0;
+    int alternateStreak = 0;
+    bool naturalIdentityRequired = false;
+    int identityBlinkBaseline = 0;
 };
 
 struct LivenessVerdict {
@@ -373,6 +420,9 @@ bool adaptiveSuspicious(const LivenessEvidence& evidence, const LivenessConfig& 
 const char* adaptiveSuspicionReason(const LivenessEvidence& evidence, const LivenessConfig& config);
 bool adaptivePassivePassed(const PassiveTracker& passive, const LivenessConfig& config);
 bool confidentIdentity(const GalleryMatch& match, float threshold);
+bool usesNaturalLiveness(const LivenessConfig& config);
+const char* naturalProof(const LivenessEvidence& evidence, const LivenessConfig& config);
+const char* presentationAttack(const LivenessEvidence& evidence, const LivenessConfig& config);
 
 struct FaceSizeResult {
     bool ok = true;
@@ -504,6 +554,8 @@ struct HelperResult {
     float turn = 0.f;
     float parallax = 0.f;
     std::string challengeAsked;
+    std::string naturalProof;
+    bool naturalIdentity = false;
     int samples = 0;
     int needed = 0;
     int dim = 0;

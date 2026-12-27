@@ -208,6 +208,8 @@ std::string formatHelperResult(const HelperResult& result) {
     out << "challenge=" << detail::sanitizeLine(result.challengeAsked) << "\n";
     out << "challenge_ok=" << (result.challenge ? 1 : 0) << "\n";
     out << "depth=" << (result.depth ? 1 : 0) << "\n";
+    out << "natural_proof=" << detail::sanitizeLine(result.naturalProof) << "\n";
+    out << "natural_identity=" << (result.naturalIdentity ? 1 : 0) << "\n";
     out << "screen=" << (result.screen ? 1 : 0) << "\n";
     out << "parallax=" << result.parallax << "\n";
     out << "samples=" << result.samples << "\n";
@@ -310,6 +312,10 @@ bool parseHelperResult(const std::string& text, HelperResult* result, std::strin
             result->challengeAsked = value;
         } else if (key == "challenge_ok") {
             result->challenge = value == "1" || value == "true";
+        } else if (key == "natural_proof") {
+            result->naturalProof = value;
+        } else if (key == "natural_identity") {
+            result->naturalIdentity = value == "1";
         } else if (key == "depth") {
             result->depth = value == "1" || value == "true";
         } else if (key == "screen") {

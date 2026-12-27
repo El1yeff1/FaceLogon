@@ -1,11 +1,11 @@
-# FaceLogon 1.2.0 fallback installer.
+# FaceLogon 1.3.0 fallback installer.
 # Requires an elevated PowerShell. The normal install path is the setup .exe.
 # This script never registers a Credential Provider Filter, so password and PIN stay available.
 
 $ErrorActionPreference = 'Stop'
 
 $Product = 'FaceLogon'
-$Version = '1.2.0'
+$Version = '1.3.0'
 $Clsid = '{4E3B5415-FC12-4650-8388-18F321682AC9}'
 $CpKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\$Clsid"
 $ComKey = "HKLM:\SOFTWARE\Classes\CLSID\$Clsid"
@@ -62,13 +62,27 @@ Set-ItemProperty -Path "$ComKey\InprocServer32" -Name '(default)' -Value $dll
 Set-ItemProperty -Path "$ComKey\InprocServer32" -Name 'ThreadingModel' -Value 'Apartment'
 
 New-Item -Path 'HKLM:\SOFTWARE\FaceLogon' -Force | Out-Null
-New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'Enabled' -PropertyType DWord -Value 1 -Force | Out-Null
-New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'ThresholdMilli' -PropertyType DWord -Value 363 -Force | Out-Null
-New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'TimeoutSec' -PropertyType DWord -Value 12 -Force | Out-Null
-New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'RequireLiveness' -PropertyType DWord -Value 1 -Force | Out-Null
-New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'ScanTimeoutSeconds' -PropertyType DWord -Value 10 -Force | Out-Null
-New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'ShowScanAnimation' -PropertyType DWord -Value 1 -Force | Out-Null
-New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'CameraIndex' -PropertyType DWord -Value 0 -Force | Out-Null
+if ($null -eq (Get-Item 'HKLM:\SOFTWARE\FaceLogon').GetValue('Enabled', $null)) {
+    New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'Enabled' -PropertyType DWord -Value 1 -Force | Out-Null
+}
+if ($null -eq (Get-Item 'HKLM:\SOFTWARE\FaceLogon').GetValue('ThresholdMilli', $null)) {
+    New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'ThresholdMilli' -PropertyType DWord -Value 363 -Force | Out-Null
+}
+if ($null -eq (Get-Item 'HKLM:\SOFTWARE\FaceLogon').GetValue('TimeoutSec', $null)) {
+    New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'TimeoutSec' -PropertyType DWord -Value 12 -Force | Out-Null
+}
+if ($null -eq (Get-Item 'HKLM:\SOFTWARE\FaceLogon').GetValue('RequireLiveness', $null)) {
+    New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'RequireLiveness' -PropertyType DWord -Value 1 -Force | Out-Null
+}
+if ($null -eq (Get-Item 'HKLM:\SOFTWARE\FaceLogon').GetValue('ScanTimeoutSeconds', $null)) {
+    New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'ScanTimeoutSeconds' -PropertyType DWord -Value 10 -Force | Out-Null
+}
+if ($null -eq (Get-Item 'HKLM:\SOFTWARE\FaceLogon').GetValue('ShowScanAnimation', $null)) {
+    New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'ShowScanAnimation' -PropertyType DWord -Value 1 -Force | Out-Null
+}
+if ($null -eq (Get-Item 'HKLM:\SOFTWARE\FaceLogon').GetValue('CameraIndex', $null)) {
+    New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'CameraIndex' -PropertyType DWord -Value 0 -Force | Out-Null
+}
 New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'InstallDir' -PropertyType String -Value $Dest -Force | Out-Null
 New-ItemProperty -Path 'HKLM:\SOFTWARE\FaceLogon' -Name 'Version' -PropertyType String -Value $Version -Force | Out-Null
 

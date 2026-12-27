@@ -1,4 +1,4 @@
-; FaceLogon 1.2.0 x64 installer.
+; FaceLogon 1.3.0 x64 installer.
 ; Builds the Apps & Features entry and never registers a Credential Provider Filter.
 
 Unicode True
@@ -6,7 +6,7 @@ ManifestDPIAware true
 SetCompressor zlib
 
 !define FACELOGON_NAME "FaceLogon"
-!define FACELOGON_VERSION "1.2.0"
+!define FACELOGON_VERSION "1.3.0"
 !define FACELOGON_CLSID "{4E3B5415-FC12-4650-8388-18F321682AC9}"
 !define FACELOGON_PUBLISHER "FaceLogon"
 
@@ -17,7 +17,7 @@ SetCompressor zlib
 !include "FileFunc.nsh"
 
 Name "${FACELOGON_NAME}"
-OutFile "..\release\FaceLogon-1.2.0-x64-setup.exe"
+OutFile "..\release\FaceLogon-1.3.0-x64-setup.exe"
 InstallDir "$PROGRAMFILES64\FaceLogon"
 InstallDirRegKey HKLM "SOFTWARE\FaceLogon" "InstallDir"
 RequestExecutionLevel admin
@@ -42,16 +42,16 @@ ShowUninstDetails show
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-VIProductVersion "1.2.0.0"
-VIFileVersion "1.2.0.0"
+VIProductVersion "1.3.0.0"
+VIFileVersion "1.3.0.0"
 VIAddVersionKey "ProductName" "${FACELOGON_NAME}"
 VIAddVersionKey "FileDescription" "FaceLogon Setup"
 VIAddVersionKey "FileVersion" "${FACELOGON_VERSION}"
 VIAddVersionKey "ProductVersion" "${FACELOGON_VERSION}"
 VIAddVersionKey "CompanyName" "${FACELOGON_PUBLISHER}"
 VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Nuran Eliyev"
-VIAddVersionKey "InternalName" "FaceLogon-1.2.0-x64-setup.exe"
-VIAddVersionKey "OriginalFilename" "FaceLogon-1.2.0-x64-setup.exe"
+VIAddVersionKey "InternalName" "FaceLogon-1.3.0-x64-setup.exe"
+VIAddVersionKey "OriginalFilename" "FaceLogon-1.3.0-x64-setup.exe"
 VIAddVersionKey "Comments" "FaceLogon Windows face unlock installer"
 
 Function .onInit
@@ -108,13 +108,41 @@ Section "Install" SecInstall
 
     WriteRegStr HKLM "SOFTWARE\FaceLogon" "InstallDir" "$INSTDIR"
     WriteRegStr HKLM "SOFTWARE\FaceLogon" "Version" "${FACELOGON_VERSION}"
-    WriteRegDWORD HKLM "SOFTWARE\FaceLogon" "Enabled" 1
-    WriteRegDWORD HKLM "SOFTWARE\FaceLogon" "ThresholdMilli" 363
-    WriteRegDWORD HKLM "SOFTWARE\FaceLogon" "TimeoutSec" 12
-    WriteRegDWORD HKLM "SOFTWARE\FaceLogon" "RequireLiveness" 1
-    WriteRegDWORD HKLM "SOFTWARE\FaceLogon" "ScanTimeoutSeconds" 10
-    WriteRegDWORD HKLM "SOFTWARE\FaceLogon" "ShowScanAnimation" 1
-    WriteRegDWORD HKLM "SOFTWARE\FaceLogon" "CameraIndex" 0
+    ReadRegDWORD $R0 HKLM "SOFTWARE\FaceLogon" "Enabled"
+IfErrors default_1 preserve_1
+default_1:
+  WriteRegDWORD HKLM "SOFTWARE\FaceLogon" "Enabled" 1
+preserve_1:
+    ReadRegDWORD $R0 HKLM "SOFTWARE\FaceLogon" "ThresholdMilli"
+IfErrors default_2 preserve_2
+default_2:
+  WriteRegDWORD HKLM "SOFTWARE\FaceLogon" "ThresholdMilli" 363
+preserve_2:
+    ReadRegDWORD $R0 HKLM "SOFTWARE\FaceLogon" "TimeoutSec"
+IfErrors default_3 preserve_3
+default_3:
+  WriteRegDWORD HKLM "SOFTWARE\FaceLogon" "TimeoutSec" 12
+preserve_3:
+    ReadRegDWORD $R0 HKLM "SOFTWARE\FaceLogon" "RequireLiveness"
+IfErrors default_4 preserve_4
+default_4:
+  WriteRegDWORD HKLM "SOFTWARE\FaceLogon" "RequireLiveness" 1
+preserve_4:
+    ReadRegDWORD $R0 HKLM "SOFTWARE\FaceLogon" "ScanTimeoutSeconds"
+IfErrors default_5 preserve_5
+default_5:
+  WriteRegDWORD HKLM "SOFTWARE\FaceLogon" "ScanTimeoutSeconds" 10
+preserve_5:
+    ReadRegDWORD $R0 HKLM "SOFTWARE\FaceLogon" "ShowScanAnimation"
+IfErrors default_6 preserve_6
+default_6:
+  WriteRegDWORD HKLM "SOFTWARE\FaceLogon" "ShowScanAnimation" 1
+preserve_6:
+    ReadRegDWORD $R0 HKLM "SOFTWARE\FaceLogon" "CameraIndex"
+IfErrors default_7 preserve_7
+default_7:
+  WriteRegDWORD HKLM "SOFTWARE\FaceLogon" "CameraIndex" 0
+preserve_7:
 
     ExecWait '"$SYSDIR\regsvr32.exe" /s "$INSTDIR\FaceLogonCredProv.dll"'
 

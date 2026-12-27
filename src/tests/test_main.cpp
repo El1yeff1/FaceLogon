@@ -1129,7 +1129,7 @@ void testProductFilesAgree() {
     const std::string readme = readFile(root / "README.md");
     CHECK(header.find(FACELOGON_CLSID_STRING) != std::string::npos);
     CHECK(header.find(FACELOGON_VERSION_STR) != std::string::npos);
-    CHECK(std::string(FACELOGON_VERSION_STR) == "1.2.0");
+    CHECK(std::string(FACELOGON_VERSION_STR) == "1.3.0");
     CHECK(std::string(FACELOGON_NAME) == "FaceLogon");
     for (const std::string& text : {install, uninstall, nsi, readme}) {
         CHECK(text.find(FACELOGON_CLSID_STRING) != std::string::npos);
@@ -1263,7 +1263,7 @@ void testAntiSpoofV12() {
     CHECK(!facelogon::decideLiveness(moireEv, cfg).passed);
     CHECK(std::string(facelogon::decideLiveness(moireEv, cfg).reason) == "screen_detected");
 
-    // Without active challenge, default v1.2.0 config MUST NOT pass.
+    // Without active challenge, default v1.3.0 config MUST NOT pass.
     auto noChal = ev;
     noChal.challengeUsed = false;
     noChal.challengePassed = false;
@@ -1272,7 +1272,8 @@ void testAntiSpoofV12() {
 }
 
 facelogon::LivenessEvidence adaptiveEvidence(float v2 = 0.98f, float v1se = 0.97f, int frames = 5) {
-    const facelogon::LivenessConfig config;
+    facelogon::LivenessConfig config;
+    config.naturalLiveness = false;
     facelogon::LivenessEvidence e;
     for (int i = 0; i < frames; ++i) {
         ++e.frames;
@@ -1288,7 +1289,8 @@ facelogon::LivenessEvidence adaptiveEvidence(float v2 = 0.98f, float v1se = 0.97
 
 void testAdaptiveChallenge() {
     using facelogon::PassiveStep;
-    const facelogon::LivenessConfig config;
+    facelogon::LivenessConfig config;
+    config.naturalLiveness = false;
     CHECK(config.challengeMode == 3);
 
     const auto confident = adaptiveEvidence();
@@ -1423,7 +1425,8 @@ void testAdaptiveChallenge() {
 }
 
 void addAdaptiveFrame(facelogon::LivenessEvidence& e, float v2, float v1se) {
-    const facelogon::LivenessConfig config;
+    facelogon::LivenessConfig config;
+    config.naturalLiveness = false;
     ++e.frames;
     e.passive.add(facelogon::combineAntispoofScores(v2, v1se, config), config);
     facelogon::recordAdaptiveScores(e, config, true, v2, v1se);
@@ -1435,7 +1438,8 @@ void addAdaptiveFrame(facelogon::LivenessEvidence& e, float v2, float v1se) {
 
 void testAdaptiveTransientFrames() {
     using facelogon::PassiveStep;
-    const facelogon::LivenessConfig config;
+    facelogon::LivenessConfig config;
+    config.naturalLiveness = false;
 
     // Normal differences between the two models should not ask for movement.
     const auto normal = adaptiveEvidence(0.99f, 0.89f, 5);
@@ -1538,6 +1542,189 @@ void testAdaptiveTransientFrames() {
     CHECK(facelogon::decideLiveness(legacy, config).passed);
 }
 
+facelogon::LivenessEvidence naturalEvidence(int frames = 10) {
+    auto e = adaptiveEvidence(0.98f, 0.97f, frames);
+    e.elapsedMs = 600;
+    e.periodicChecks = (frames + 1) / 2;
+    e.partialBorderChecks = (frames + 1) / 2;
+    e.alternateChecks = 3;
+    return e;
+}
+
+void testNaturalLiveness() {
+    using facelogon::PassiveStep;
+    const facelogon::LivenessConfig config;
+    CHECK(facelogon::usesNaturalLiveness(config));
+
+    // High anti-spoofing scores alone, as in the recorded 1.2.0 log, are insufficient.
+    auto still = naturalEvidence();
+    CHECK(!facelogon::decideLiveness(still, config).passed);
+    CHECK(facelogon::passiveStep(still, config, 600) == PassiveStep::Wait);
+    CHECK(facelogon::passiveStep(still, config, 5000) == PassiveStep::Wait);
+
+    auto depth = naturalEvidence();
+    depth.planarity.verified = true;
+    depth.planarity.planar = false;
+    depth.depthHits = 2;
+    CHECK(facelogon::decideLiveness(depth, config).passed);
+    CHECK(std::string(facelogon::naturalProof(depth, config)) == "depth");
+
+    auto blink = naturalEvidence();
+    blink.blinks = 1;
+    CHECK(facelogon::decideLiveness(blink, config).passed);
+    CHECK(facelogon::passiveStep(blink, config, 600) == PassiveStep::Pass);
+
+    auto smile = naturalEvidence();
+    smile.smiles = 1;
+    CHECK(facelogon::decideLiveness(smile, config).passed);
+
+    auto close = depth;
+    close.nearHits = close.frames;
+    CHECK(!facelogon::decideLiveness(close, config).passed);
+    close.blinks = 1;
+    CHECK(facelogon::decideLiveness(close, config).passed);
+
+    auto early = blink;
+    early.elapsedMs = 200;
+    CHECK(!facelogon::decideLiveness(early, config).passed);
+    auto few = naturalEvidence(5);
+    few.blinks = 1;
+    CHECK(!facelogon::decideLiveness(few, config).passed);
+
+    auto incomplete = blink;
+    incomplete.periodicChecks = 0;
+    CHECK(!facelogon::decideLiveness(incomplete, config).passed);
+    incomplete = blink;
+    incomplete.alternateChecks = 0;
+    CHECK(!facelogon::decideLiveness(incomplete, config).passed);
+
+    // Screen and photo evidence overrides a blink, including a replayed blink.
+    std::vector<facelogon::LivenessEvidence> attacks;
+    { auto e = blink; e.screenFrameHits = 3; attacks.push_back(e); }
+    { auto e = blink; e.periodicHits = 3; attacks.push_back(e); }
+    { auto e = blink; e.rigidContextHits = 3; attacks.push_back(e); }
+    { auto e = blink; e.alternateLow = 3; e.alternateStreak = 3; attacks.push_back(e); }
+    { auto e = blink; e.moire = config.moireLimit; attacks.push_back(e); }
+    {
+        auto e = blink;
+        e.planarity.verified = true;
+        e.planarity.planar = true;
+        e.planarHits = 3;
+        attacks.push_back(e);
+    }
+    {
+        auto e = adaptiveEvidence(0.10f, 0.12f, 10);
+        e.elapsedMs = 600;
+        e.periodicChecks = 5;
+        e.partialBorderChecks = 5;
+        e.alternateChecks = 3;
+        e.blinks = 1;
+        attacks.push_back(e);
+    }
+    { auto e = blink; e.checkFailed = true; attacks.push_back(e); }
+    { auto e = blink; e.tooCloseHits = e.frames; attacks.push_back(e); }
+    for (const auto& e : attacks) {
+        CHECK(!facelogon::decideLiveness(e, config).passed);
+        CHECK(facelogon::passiveStep(e, config, 1000) != PassiveStep::Pass);
+    }
+
+    auto border = depth;
+    border.partialBorderHits = 2;
+    CHECK(!facelogon::decideLiveness(border, config).passed);
+    border.blinks = 1;
+    CHECK(facelogon::decideLiveness(border, config).passed);
+
+    auto uncertain = depth;
+    uncertain.uncertain = true;
+    CHECK(!facelogon::decideLiveness(uncertain, config).passed);
+    CHECK(facelogon::passiveStep(uncertain, config, 1000) == PassiveStep::Wait);
+    uncertain.blinks = 1;
+    CHECK(facelogon::decideLiveness(uncertain, config).passed);
+
+    auto identity = blink;
+    identity.naturalIdentityRequired = true;
+    identity.identityBlinkBaseline = 1;
+    CHECK(!facelogon::decideLiveness(identity, config).passed);
+    identity.blinks = 2;
+    CHECK(facelogon::decideLiveness(identity, config).passed);
+
+    facelogon::GalleryMatch unknown;
+    unknown.index = -1;
+    unknown.score = 0.17f;
+    CHECK(!facelogon::confidentIdentity(unknown, facelogon::kDefaultThreshold));
+
+    facelogon::FacialSample open;
+    open.valid = true;
+    facelogon::FacialSample closed = open;
+    closed.leftEye = 0.18f;
+    closed.rightEye = 0.17f;
+    closed.leftReduced = true;
+    closed.rightReduced = true;
+
+    facelogon::FacialMotionTracker tracker;
+    tracker.add(open, 0);
+    tracker.add(open, 40);
+    tracker.add(closed, 80);
+    CHECK(tracker.blinks() == 0);
+    CHECK(tracker.eyesClosed());
+    tracker.add(open, 160);
+    CHECK(tracker.blinks() == 1);
+    CHECK(!tracker.eyesClosed());
+
+    facelogon::FacialMotionTracker wink;
+    auto oneEye = open;
+    oneEye.leftEye = 0.18f;
+    oneEye.leftReduced = true;
+    wink.add(open, 0);
+    wink.add(open, 40);
+    wink.add(oneEye, 80);
+    wink.add(open, 120);
+    CHECK(wink.blinks() == 0);
+
+    facelogon::FacialMotionTracker global;
+    auto changed = closed;
+    changed.stable = 0.25f;
+    global.add(open, 0);
+    global.add(open, 40);
+    global.add(changed, 80);
+    global.add(open, 120);
+    CHECK(global.blinks() == 0);
+
+    facelogon::FacialMotionTracker prolonged;
+    prolonged.add(open, 0);
+    prolonged.add(open, 40);
+    prolonged.add(closed, 80);
+    prolonged.add(open, 1100);
+    CHECK(prolonged.blinks() == 0);
+
+    facelogon::FacialMotionTracker smiling;
+    auto smileSample = open;
+    smileSample.mouth = 0.20f;
+    smiling.add(open, 0);
+    smiling.add(smileSample, 40);
+    smiling.add(smileSample, 80);
+    CHECK(smiling.smiles() == 0);
+    smiling.add(smileSample, 120);
+    smiling.add(smileSample, 160);
+    CHECK(smiling.smiles() == 1);
+
+    facelogon::HelperResult result;
+    result.status = facelogon::HelperStatus::Probe;
+    result.liveness = true;
+    result.naturalProof = "blink";
+    result.naturalIdentity = true;
+    facelogon::HelperResult parsed;
+    std::string error;
+    CHECK(facelogon::parseHelperResult(facelogon::formatHelperResult(result), &parsed, &error));
+    CHECK(parsed.naturalProof == "blink");
+    CHECK(parsed.naturalIdentity);
+    result.naturalProof.clear();
+    result.naturalIdentity = false;
+    CHECK(facelogon::parseHelperResult(facelogon::formatHelperResult(result), &parsed, &error));
+    CHECK(parsed.naturalProof.empty());
+    CHECK(!parsed.naturalIdentity);
+}
+
 }  // namespace
 
 int main() {
@@ -1564,6 +1751,7 @@ int main() {
     testAntiSpoofV12();
     testAdaptiveChallenge();
     testAdaptiveTransientFrames();
+    testNaturalLiveness();
     std::cout << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;
 }

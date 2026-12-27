@@ -1,6 +1,8 @@
 #pragma once
 
 #include "facelogon/core.hpp"
+#include "helper/presentation.hpp"
+#include "win/live_protocol.hpp"
 
 #include <opencv2/core.hpp>
 #include <opencv2/dnn.hpp>
@@ -47,6 +49,12 @@ public:
         }
     }
     void requireChallenge(const char* reason = "borderline_identity") {
+        if (facelogon::usesNaturalLiveness(config_)) {
+            evidence_.naturalIdentityRequired = true;
+            evidence_.identityBlinkBaseline = evidence_.blinks + evidence_.smiles;
+            naturalPromptPending_ = true;
+            return;
+        }
         markUncertain(reason);
         evidence_.uncertain = true;
         StartChallenge();
@@ -55,6 +63,14 @@ public:
         evidence_.checkFailed = true;
         evidence_.uncertain = true;
     }
+    bool naturalIdentityRequested() const { return evidence_.naturalIdentityRequired; }
+    bool takeNaturalPrompt() {
+        const bool pending = naturalPromptPending_;
+        naturalPromptPending_ = false;
+        return pending;
+    }
+    void fillLive(facelogon::win::LivePacketHeader* packet) const;
+    void resetScan();
     facelogon::Challenge challenge() const { return challenge_; }
     std::wstring summary() const;
     float lastParallax() const { return evidence_.planarity.parallax; }
@@ -101,4 +117,16 @@ private:
     facelogon::PassiveStep step_ = facelogon::PassiveStep::Wait;
     int invalidPoseStreak_ = 0;
     const char* challengeReason_ = "none";
+
+    FacialAnalyzer facial_;
+    ContextTracker context_;
+    facelogon::FacialMotionTracker facialMotion_;
+    std::vector<facelogon::win::LiveTrackPoint> displayPoints_;
+    float lastV2_ = 0.f;
+    float lastV1se_ = 0.f;
+    float lastCombined_ = 0.f;
+    float periodicSum_ = 0.f;
+    float alternateScore_ = -1.f;
+    bool naturalPromptPending_ = false;
+    bool naturalPromptSent_ = false;
 };

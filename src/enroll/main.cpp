@@ -312,7 +312,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             ui->addSample = make(L"BUTTON", L"Add face sample", BS_PUSHBUTTON, IDC_ADD_SAMPLE);
             ui->clearSamples = make(L"BUTTON", L"Clear extra samples", BS_PUSHBUTTON, IDC_CLEAR_SAMPLES);
             ui->toggle = make(L"BUTTON", L"Disable face unlock", BS_PUSHBUTTON, IDC_TOGGLE);
-            ui->liveMap = make(L"BUTTON", L"Live face map", BS_PUSHBUTTON, IDC_LIVE_MAP);
+            ui->liveMap = make(L"BUTTON", L"Verification view", BS_PUSHBUTTON, IDC_LIVE_MAP);
             make(L"STATIC", L"Activity", 0, IDC_LOG_LABEL);
             ui->log = make(L"EDIT", L"", WS_BORDER | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL, IDC_LOG);
             ApplyFonts(ui);

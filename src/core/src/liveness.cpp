@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 namespace facelogon {
 namespace {
@@ -720,12 +721,139 @@ bool confidentIdentity(const GalleryMatch& match, float threshold) {
     return match.score >= threshold && match.score >= threshold + 0.15f;
 }
 
+void FacialMotionTracker::add(const FacialSample& sample, std::int64_t timeMs) {
+    if (!sample.valid || !std::isfinite(sample.leftEye) || !std::isfinite(sample.rightEye) ||
+        !std::isfinite(sample.mouth) || !std::isfinite(sample.stable)) {
+        closed_ = false;
+        openFrames_ = 0;
+        smileFrames_ = 0;
+        return;
+    }
+    const float stable = std::max(0.f, sample.stable);
+    if (stable > 0.16f) {
+        closed_ = false;
+        openFrames_ = 0;
+        smileFrames_ = 0;
+        return;
+    }
+    const float eyeLimit = std::max(0.085f, stable * 1.8f + 0.025f);
+    const bool bothClosed = sample.leftReduced && sample.rightReduced &&
+                            sample.leftEye >= eyeLimit && sample.rightEye >= eyeLimit;
+    const float openLimit = std::max(0.060f, stable * 1.3f + 0.015f);
+    const bool bothOpen = sample.leftEye < openLimit && sample.rightEye < openLimit;
+
+    if (closed_) {
+        if (timeMs - closedAt_ > 800 || timeMs < closedAt_) {
+            closed_ = false;
+            openFrames_ = 0;
+        } else if (bothOpen) {
+            ++blinks_;
+            closed_ = false;
+            openFrames_ = 1;
+        }
+    } else if (bothClosed && openFrames_ >= 2) {
+        closed_ = true;
+        closedAt_ = timeMs;
+    } else if (bothOpen) {
+        ++openFrames_;
+    } else {
+        openFrames_ = 0;
+    }
+
+    const float mouthLimit = std::max(0.12f, stable * 2.0f + 0.035f);
+    if (!closed_ && sample.mouth >= mouthLimit) {
+        ++smileFrames_;
+        if (smileFrames_ >= 3 && !smileActive_) {
+            ++smiles_;
+            smileActive_ = true;
+        }
+    } else {
+        smileFrames_ = 0;
+        if (sample.mouth < 0.06f) {
+            smileActive_ = false;
+        }
+    }
+}
+
+bool usesNaturalLiveness(const LivenessConfig& config) {
+    return config.challengeMode == 3 && config.naturalLiveness;
+}
+
+const char* presentationAttack(const LivenessEvidence& e, const LivenessConfig& config) {
+    if (!config.naturalLiveness || config.challengeMode <= 0) {
+        return "";
+    }
+    if (config.rejectScreenFrame && e.screenFrameHits >= std::max(1, config.screenFrames)) {
+        return "screen_detected";
+    }
+    if (e.periodicHits >= 3) {
+        return "screen_detected";
+    }
+    if (e.rigidContextHits >= 3 && e.depthHits < 2) {
+        return "planar_motion";
+    }
+    if (e.alternateStreak >= 3) {
+        return "spoof_suspected";
+    }
+    return "";
+}
+
+const char* naturalProof(const LivenessEvidence& e, const LivenessConfig& config) {
+    const bool depth = e.planarity.verified && !e.planarity.planar &&
+                       e.depthHits >= std::max(2, config.passiveDepthHits) &&
+                       e.depthHits * 2 >= e.planarHits;
+    const bool flat = config.requirePlanarity && e.planarHits >= 3 && !depth;
+    const bool facial = e.blinks > 0 || e.smiles > 0;
+    const bool near = e.nearHits >= 3 && e.nearHits * 2 >= e.frames;
+    const bool borderHint = config.rejectScreenFrame && e.partialBorderHits >= 2;
+    const bool suspicious = adaptiveSuspicious(e, config) || e.alternateLow > 0 ||
+                            e.periodicHits > 0 || e.rigidContextHits > 0;
+
+    if (flat || e.eyesClosed) {
+        return "";
+    }
+    if (e.naturalIdentityRequired) {
+        if (e.blinks + e.smiles <= e.identityBlinkBaseline) {
+            return "";
+        }
+    }
+    // A close face or a possible device edge needs a localized facial change.
+    // Repeated border hints also need independent depth.
+    if (borderHint) {
+        if (facial && depth) {
+            return "blink_depth";
+        }
+        return "";
+    }
+    if (e.brightnessJump && !(facial && depth)) {
+        return "";
+    }
+    if (facial && (near || suspicious || e.naturalIdentityRequired || !depth)) {
+        return e.blinks > 0 ? "blink" : "smile";
+    }
+    if (depth && !near && !suspicious && !e.naturalIdentityRequired) {
+        return "depth";
+    }
+    return "";
+}
+
 PassiveStep passiveStep(const LivenessEvidence& evidence, const LivenessConfig& config, std::int64_t sinceFirstFaceMs) {
     if (evidence.passive.spoofed(config)) {
         return PassiveStep::Fail;
     }
     if (config.rejectScreenFrame && evidence.screenFrameHits >= std::max(1, config.screenFrames)) {
         return PassiveStep::Fail;
+    }
+    if (presentationAttack(evidence, config)[0] != '\0') {
+        return PassiveStep::Fail;
+    }
+    if (usesNaturalLiveness(config)) {
+        if (evidence.checkFailed ||
+            (config.moireLimit > 0.f && evidence.frames >= std::max(5, config.realFrames) &&
+             !(evidence.moire < config.moireLimit))) {
+            return PassiveStep::Fail;
+        }
+        return decideLiveness(evidence, config).passed ? PassiveStep::Pass : PassiveStep::Wait;
     }
     if (config.challengeMode == 3) {
         if (evidence.checkFailed ||
@@ -825,9 +953,40 @@ LivenessVerdict decideLiveness(const LivenessEvidence& evidence, const LivenessC
             }
         }
     }
+    const char* attack = presentationAttack(evidence, config);
+    bool naturalMissing = false;
+    bool naturalFlash = flashFail;
+    if (usesNaturalLiveness(config)) {
+        checksComplete = checksComplete && evidence.frames >= std::max(8, config.realFrames) &&
+                         evidence.elapsedMs >= 350 &&
+                         evidence.periodicChecks >= 2 && evidence.alternateChecks >= 1 &&
+                         (!config.rejectScreenFrame || evidence.partialBorderChecks >= 2);
+        const bool proof = naturalProof(evidence, config)[0] != '\0';
+        naturalMissing = !proof;
+        depthAccepted = proof;
+        verdict.challenge = true;
+        const bool interrupted = evidence.weakModelFrames > 0 || evidence.screenFrameHits > 0 ||
+                                 evidence.tooCloseHits > 0 || evidence.tooFarHits > 0 ||
+                                 evidence.passiveInterrupted || adaptiveSuspicious(evidence, config);
+        const int needed = interrupted ? std::max(8, config.realFrames) : std::max(5, config.realFrames);
+        if (evidence.confidentStreak < needed) {
+            naturalMissing = true;
+        }
+        if (config.moireLimit > 0.f &&
+            !(evidence.moire >= 0.f && evidence.moire < config.moireLimit * 0.7f)) {
+            naturalMissing = true;
+        }
+        naturalFlash = evidence.brightnessJump && !proof;
+    }
+    if (std::string(attack) == "screen_detected") {
+        verdict.screen = true;
+    }
     verdict.passed = checksComplete && verdict.passive && !verdict.spoof && verdict.challenge && depthAccepted &&
-                     !verdict.screen && verdict.motion && verdict.faceSizeOk && !flashFail;
-    if (verdict.passed) {
+                     !verdict.screen && verdict.motion && verdict.faceSizeOk && !naturalFlash &&
+                     !naturalMissing && attack[0] == '\0';
+    if (attack[0] != '\0') {
+        verdict.reason = attack;
+    } else if (verdict.passed) {
         verdict.reason = "";
     } else if (tooClose) {
         verdict.reason = "face_too_close";
@@ -837,10 +996,12 @@ LivenessVerdict decideLiveness(const LivenessEvidence& evidence, const LivenessC
         verdict.reason = "spoof_suspected";
     } else if (verdict.screen) {
         verdict.reason = "screen_detected";
-    } else if (flashFail) {
+    } else if (naturalFlash) {
         verdict.reason = "screen_flash";
     } else if (!verdict.challenge) {
         verdict.reason = "challenge_failed";
+    } else if (usesNaturalLiveness(config) && naturalMissing) {
+        verdict.reason = evidence.planarHits >= 3 && evidence.depthHits < 2 ? "planar_motion" : "natural_liveness_needed";
     } else if (!verdict.depth) {
         verdict.reason = evidence.planarity.verified ? "planar_motion" : "depth_unverified";
     } else {

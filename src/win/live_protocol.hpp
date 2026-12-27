@@ -5,7 +5,8 @@
 namespace facelogon::win {
 
 constexpr std::uint32_t kLivePacketMagic = 0x504D4C46u;  // "FLMP"
-constexpr std::uint32_t kLivePacketVersion = 2u;
+constexpr std::uint32_t kLivePacketVersion = 3u;
+constexpr std::uint32_t kLiveMaxPoints = 150u;
 
 constexpr std::uint32_t kLiveFlagFaceDetected   = 1u << 0;
 constexpr std::uint32_t kLiveFlagHasEmbedding   = 1u << 1;
@@ -19,8 +20,23 @@ constexpr std::uint32_t kLiveFlagDepthPlanar    = 1u << 8;
 constexpr std::uint32_t kLiveFlagScreenFrame    = 1u << 9;
 constexpr std::uint32_t kLiveFlagMoireHigh      = 1u << 10;
 constexpr std::uint32_t kLiveFlagBrightnessJump = 1u << 11;
+constexpr std::uint32_t kLiveFlagVerified       = 1u << 12;
+constexpr std::uint32_t kLiveFlagRejected       = 1u << 13;
+constexpr std::uint32_t kLiveFlagBlink          = 1u << 14;
+constexpr std::uint32_t kLiveFlagSmile          = 1u << 15;
+constexpr std::uint32_t kLiveFlagPartialBorder  = 1u << 16;
+constexpr std::uint32_t kLiveFlagPeriodic       = 1u << 17;
+constexpr std::uint32_t kLiveFlagRigidContext   = 1u << 18;
+constexpr std::uint32_t kLiveFlagAntiSpoofPass  = 1u << 19;
 
 #pragma pack(push, 1)
+struct LiveTrackPoint {
+    float x = 0.f;
+    float y = 0.f;
+    float originX = 0.f;
+    float originY = 0.f;
+};
+
 struct LivePacketHeader {
     std::uint32_t magic = kLivePacketMagic;
     std::uint32_t version = kLivePacketVersion;
@@ -54,6 +70,15 @@ struct LivePacketHeader {
     float livenessMs = 0.f;
 
     float embedding[128] = {};
+
+    std::uint32_t pointCount = 0;
+    LiveTrackPoint points[kLiveMaxPoints] = {};
+    std::uint32_t scanFrames = 0;
+    std::uint32_t depthHits = 0;
+    std::uint32_t planarHits = 0;
+    float periodicScore = 0.f;
+    float alternateScore = -1.f;
+    char verification[32] = {};
 };
 #pragma pack(pop)
 

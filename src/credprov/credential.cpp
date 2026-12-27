@@ -177,6 +177,7 @@ private:
     facelogon::Challenge challenge_ = facelogon::Challenge::Left;
     std::vector<std::wstring> scanAllowed_;
     bool scanChallengeRequired_ = false;
+    std::atomic<bool> naturalPrompt_{false};
     std::unique_ptr<facelogon::win::ScanOverlay> overlay_;
 };
 
@@ -476,7 +477,9 @@ LRESULT CALLBACK FaceCredential::WndProc(HWND hwnd, UINT message, WPARAM wparam,
             current = static_cast<std::uint64_t>(wparam) == (self->generation_ & 0xFFFFFFFFull);
         }
         if (current && self->scanning_) {
-            self->SetStatus(facelogon::win::Utf8ToWide(facelogon::challengePrompt(self->challenge_)));
+            self->SetStatus(self->naturalPrompt_.load()
+                                ? L"Blink naturally or smile slightly to finish signing in."
+                                : facelogon::win::Utf8ToWide(facelogon::challengePrompt(self->challenge_)));
         }
         return 0;
     }
@@ -507,7 +510,8 @@ void FaceCredential::StartScan() {
     }
     {
         const auto settings = facelogon::win::LoadSettings();
-        if (settings.requireLiveness && settings.liveness.challengeMode >= 2) {
+        naturalPrompt_.store(false);
+        if (settings.requireLiveness && settings.liveness.challengeMode >= 2 && !facelogon::usesNaturalLiveness(settings.liveness)) {
             SetStatus(facelogon::win::Utf8ToWide(facelogon::challengePrompt(challenge_)));
         } else {
             // The head movement is only asked for if the quick checks
@@ -621,8 +625,9 @@ void FaceCredential::ScanWorker(std::uint64_t generation) {
     }
     const auto allowedForScan = scanAllowed_;
     const float threshold = settings.threshold;
-    launch.onLine = [window, generation, identity, allowedForScan, threshold](const std::string& line) {
+    launch.onLine = [this, window, generation, identity, allowedForScan, threshold](const std::string& line) {
         if (line.rfind("FACELOGON_PROMPT", 0) == 0 && window != nullptr) {
+            naturalPrompt_.store(line.rfind("FACELOGON_PROMPT natural=blink", 0) == 0);
             PostMessageW(window, WM_APP_PROMPT, static_cast<WPARAM>(generation & 0xFFFFFFFFull), 0);
             return;
         }
@@ -688,8 +693,16 @@ void FaceCredential::ScanWorker(std::uint64_t generation) {
             const bool challenged = !parsed.challengeAsked.empty();
             const bool completed = challenged && parsed.challenge && parsed.depth && parsed.passive &&
                                    parsed.challengeAsked == facelogon::challengeName(challenge_);
+            const bool natural = facelogon::usesNaturalLiveness(settings.liveness);
+            const bool naturalValid = !parsed.naturalProof.empty() && parsed.passive && !parsed.screen;
+            const bool extraCompleted = natural
+                ? (naturalValid && parsed.naturalIdentity &&
+                   (parsed.naturalProof == "blink" || parsed.naturalProof == "smile" ||
+                    parsed.naturalProof == "blink_depth"))
+                : completed;
             if ((challenged && !completed) ||
-                (identity->challengeRequired.load() && !completed) ||
+                (identity->challengeRequired.load() && !extraCompleted) ||
+                (natural && !naturalValid) ||
                 (!challenged && !identity->answered.load())) {
                 parsed.liveness = false;
                 parsed.message = "challenge_failed";
@@ -753,10 +766,19 @@ void FaceCredential::OnScanFinished() {
     auto match = facelogon::matchGallery(probe.embedding, gallery, settings.threshold, probe.liveness,
                                          settings.requireLiveness);
     if (settings.requireLiveness && settings.liveness.challengeMode == 3 && match.accepted) {
-        const bool completed = !probe.challengeAsked.empty() && probe.challenge && probe.depth && probe.passive &&
-                               probe.challengeAsked == facelogon::challengeName(challenge_);
-        if (!completed && (scanChallengeRequired_ || !probe.challengeAsked.empty() ||
-                           !facelogon::confidentIdentity(match, settings.threshold))) {
+        const bool challenged = !probe.challengeAsked.empty();
+        const bool natural = facelogon::usesNaturalLiveness(settings.liveness);
+        const bool naturalValid = !probe.naturalProof.empty() && probe.passive && !probe.screen;
+        bool completed = challenged && probe.challenge && probe.depth && probe.passive &&
+                         probe.challengeAsked == facelogon::challengeName(challenge_);
+        if (natural && !challenged) {
+            completed = naturalValid && probe.naturalIdentity &&
+                        (probe.naturalProof == "blink" || probe.naturalProof == "smile" ||
+                         probe.naturalProof == "blink_depth");
+        }
+        if ((natural && !naturalValid) ||
+            (!completed && (scanChallengeRequired_ || challenged ||
+                            !facelogon::confidentIdentity(match, settings.threshold)))) {
             match.accepted = false;
         }
     }
@@ -767,6 +789,8 @@ void FaceCredential::OnScanFinished() {
             if (probe.message == "spoof_suspected" || probe.message == "screen_detected" ||
                 probe.message == "planar_motion") {
                 text = L"This looks like a photo or a screen, not a live face. Use your password.";
+            } else if (probe.message == "natural_liveness_needed") {
+                text = L"Blink naturally or smile slightly — click to try again or use your password.";
             } else if (probe.message == "face_too_close") {
                 text = L"Move slightly back from the camera — click to try again or use your password.";
             } else if (probe.message == "face_too_far") {

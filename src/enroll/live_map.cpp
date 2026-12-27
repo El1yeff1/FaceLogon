@@ -345,9 +345,11 @@ void StartHelperStream(LiveState* st) {
                 break;
             }
             if (hdr.frameWidth == 0 || hdr.frameHeight == 0 || hdr.frameWidth > 2048 || hdr.frameHeight > 2048 ||
-                hdr.pixelBytes != hdr.frameWidth * hdr.frameHeight * 3u) {
+                hdr.pixelBytes != hdr.frameWidth * hdr.frameHeight * 3u ||
+                hdr.pointCount > facelogon::win::kLiveMaxPoints) {
                 break;
             }
+            hdr.verification[sizeof(hdr.verification) - 1] = '\0';
             pixels.resize(hdr.pixelBytes);
             if (!ReadAll(pipeRead, pixels.data(), hdr.pixelBytes)) {
                 break;
@@ -482,8 +484,10 @@ void PaintLiveWindow(LiveState* st, HDC hdc) {
         const float liveThreshold = st->settings.liveness.realThreshold;
         const float minModelFloor = st->settings.liveness.minModelScore;
         const bool bothModelsPass = (hdr.livenessV2 >= minModelFloor) && (hdr.livenessV1se >= minModelFloor);
-        const bool livenessPass = !livenessReady || (bothModelsPass && hdr.livenessCombined >= liveThreshold && !screenFlag && !depthPlanar);
+        const bool livenessPass = livenessReady && faceDetected &&
+                                  ((hdr.flags & facelogon::win::kLiveFlagVerified) != 0);
         const bool wouldUnlock = faceDetected && hasRef && isMatch && livenessPass;
+        (void)bothModelsPass;
 
         // Smooth bar transitions
         auto ease = [](float cur, float target) { return cur + (target - cur) * 0.28f; };
@@ -501,39 +505,47 @@ void PaintLiveWindow(LiveState* st, HDC hdc) {
             verdictSub = statusText.empty() ? L"Starting camera and ONNX models..." : statusText;
         } else if (faceDetected) {
             if (faceTooClose) {
-                accent = Gdiplus::Color(255, 244, 63, 94);  // rose
+                accent = Gdiplus::Color(255, 244, 63, 94);
                 verdictTitle = L"TOO CLOSE";
-                verdictSub = L"Move back from camera (face " + FormatPct(hdr.faceHeightRatio) + L" of frame)";
+                verdictSub = L"Move back slightly (face " + FormatPct(hdr.faceHeightRatio) + L" of frame)";
             } else if (faceTooFar) {
-                accent = Gdiplus::Color(255, 245, 158, 11);  // amber
+                accent = Gdiplus::Color(255, 245, 158, 11);
                 verdictTitle = L"TOO FAR";
-                verdictSub = L"Move closer to camera for anti-spoof check";
+                verdictSub = L"Move closer to the camera";
             } else if (screenFlag) {
                 accent = Gdiplus::Color(255, 244, 63, 94);
                 verdictTitle = L"SCREEN DETECTED";
-                verdictSub = L"Phone bezel or moire pattern detected";
-            } else if (depthVerified && depthPlanar) {
+                verdictSub = L"Device edge or screen pattern detected";
+            } else if (hdr.flags & facelogon::win::kLiveFlagRejected) {
                 accent = Gdiplus::Color(255, 244, 63, 94);
-                verdictTitle = L"FLAT / PLANAR";
-                verdictSub = L"2D plane motion detected (no 3D head parallax)";
-            } else if (livenessReady && !livenessPass) {
-                accent = Gdiplus::Color(255, 245, 158, 11);  // amber
-                verdictTitle = L"LOW LIVENESS";
-                verdictSub = L"Needs V2 & V1SE >= " + FormatPct(minModelFloor) + L", avg >= " + FormatPct(liveThreshold);
-            } else if (!hasRef) {
-                accent = Gdiplus::Color(255, 56, 189, 248);  // cyan
-                verdictTitle = L"FACE MAPPED";
-                verdictSub = st->accountEnrolledMarker
-                                 ? L"Click 'Load Enrolled' or 'Pin Current Face' to match"
-                                 : L"Click 'Pin Current Face' to test live matching";
-            } else if (isMatch) {
-                accent = Gdiplus::Color(255, 16, 185, 129);  // emerald
-                verdictTitle = L"MATCH";
-                verdictSub = refEnrolled ? L"Matches enrolled face — would unlock" : L"Matches pinned reference face";
-            } else {
-                accent = Gdiplus::Color(255, 244, 63, 94);  // rose
+                verdictTitle = L"REJECTED";
+                verdictSub = L"Liveness verification failed";
+            } else if (!livenessPass) {
+                accent = Gdiplus::Color(255, 245, 158, 11);
+                verdictTitle = L"VERIFYING...";
+                if (hdr.flags & facelogon::win::kLiveFlagPartialBorder) {
+                    verdictSub = L"Possible device edge — blink and move naturally";
+                } else if (depthVerified && depthPlanar) {
+                    verdictSub = L"Checking flat movement and facial changes";
+                } else {
+                    verdictSub = L"Look at the camera; blink naturally or smile slightly";
+                }
+            } else if (hasRef && !isMatch) {
+                accent = Gdiplus::Color(255, 244, 63, 94);
                 verdictTitle = L"NO MATCH";
-                verdictSub = L"Below threshold (" + FormatFloat(st->settings.threshold, 3) + L")";
+                verdictSub = L"Liveness passed; face does not match the reference";
+            } else {
+                accent = Gdiplus::Color(255, 16, 185, 129);
+                verdictTitle = hasRef ? L"MATCH — VERIFIED" : L"LIVENESS VERIFIED";
+                const std::string proof(hdr.verification);
+                if (proof == "depth") verdictSub = L"Natural 3D movement confirmed";
+                else if (proof == "blink") verdictSub = L"Natural blink confirmed";
+                else if (proof == "smile") verdictSub = L"Natural smile confirmed";
+                else if (proof == "blink_depth") verdictSub = L"Facial movement and 3D depth confirmed";
+                else verdictSub = L"All liveness checks passed";
+                if (hasRef && isMatch) {
+                    verdictSub += refEnrolled ? L" — enrolled face" : L" — pinned face";
+                }
             }
         }
 
@@ -605,7 +617,6 @@ void PaintLiveWindow(LiveState* st, HDC hdc) {
 
             // Live biometric overlay
             if (faceDetected) {
-                const double tSec = static_cast<double>(GetTickCount64()) * 0.001;
                 auto mapX = [&](float nx) {
                     const float mx = st->mirror ? (1.f - nx) : nx;
                     return drawX + mx * drawW;
@@ -616,38 +627,6 @@ void PaintLiveWindow(LiveState* st, HDC hdc) {
                 const float by1 = mapY(hdr.bboxY);
                 const float bwPx = hdr.bboxW * drawW;
                 const float bhPx = hdr.bboxH * drawH;
-
-                // Subtle MiniFASNet 2.7x crop guide (dashed)
-                {
-                    const float cx = bx1 + bwPx * 0.5f;
-                    const float cy = by1 + bhPx * 0.5f;
-                    const float cropW = std::min(drawW, bwPx * 2.7f);
-                    const float cropH = std::min(drawH, bhPx * 2.7f);
-                    const float cl = std::clamp(cx - cropW * 0.5f, drawX + 2.f, drawX + drawW - cropW - 2.f);
-                    const float ct = std::clamp(cy - cropH * 0.5f, drawY + 2.f, drawY + drawH - cropH - 2.f);
-                    Gdiplus::Pen cropPen(Gdiplus::Color(70, 148, 163, 184), 1.0f * s);
-                    cropPen.SetDashStyle(Gdiplus::DashStyleDash);
-                    g.DrawRectangle(&cropPen, cl, ct, cropW, cropH);
-                }
-
-                // Faint face box fill + animated horizontal scanline sweep
-                {
-                    Gdiplus::SolidBrush tint(Gdiplus::Color(18, accent.GetR(), accent.GetG(), accent.GetB()));
-                    g.FillRectangle(&tint, bx1, by1, bwPx, bhPx);
-
-                    const float sweepPhase = static_cast<float>(0.5 - 0.5 * std::cos(tSec * 2.4));
-                    const float scanY = by1 + sweepPhase * bhPx;
-                    const float bandH = std::max(14.f * s, bhPx * 0.14f);
-                    const float bandTop = std::max(by1, scanY - bandH);
-                    Gdiplus::LinearGradientBrush sweepBrush(
-                        Gdiplus::PointF(bx1, bandTop), Gdiplus::PointF(bx1, scanY + 1.f),
-                        Gdiplus::Color(0, accent.GetR(), accent.GetG(), accent.GetB()),
-                        Gdiplus::Color(95, accent.GetR(), accent.GetG(), accent.GetB()));
-                    g.FillRectangle(&sweepBrush, bx1, bandTop, bwPx, scanY - bandTop);
-
-                    Gdiplus::Pen scanLinePen(Gdiplus::Color(210, accent.GetR(), accent.GetG(), accent.GetB()), 1.6f * s);
-                    g.DrawLine(&scanLinePen, bx1, scanY, bx1 + bwPx, scanY);
-                }
 
                 // Corner brackets around YuNet face box
                 {
@@ -675,66 +654,32 @@ void PaintLiveWindow(LiveState* st, HDC hdc) {
                     drawCorners(boxPen);
                 }
 
-                // YuNet 5 keypoints & honest biometric mesh
-                Gdiplus::PointF pts[5];
-                for (int i = 0; i < 5; ++i) {
-                    pts[i] = Gdiplus::PointF(mapX(hdr.landmarks[i * 2]), mapY(hdr.landmarks[i * 2 + 1]));
-                }
-
-                // Mesh edges connecting the 5 real YuNet landmarks
+                // Draw only the feature points currently used by optical-flow tracking.
                 {
-                    Gdiplus::Pen meshPen(Gdiplus::Color(150, accent.GetR(), accent.GetG(), accent.GetB()), 1.5f * s);
-                    // Eye bridge
-                    g.DrawLine(&meshPen, pts[0], pts[1]);
-                    // Upper triangle (eyes -> nose)
-                    g.DrawLine(&meshPen, pts[0], pts[2]);
-                    g.DrawLine(&meshPen, pts[1], pts[2]);
-                    // Lower triangle (nose -> mouth corners)
-                    g.DrawLine(&meshPen, pts[2], pts[3]);
-                    g.DrawLine(&meshPen, pts[2], pts[4]);
-                    // Mouth baseline
-                    g.DrawLine(&meshPen, pts[3], pts[4]);
-                    // Outer contour links (eye -> mouth corner)
-                    Gdiplus::Pen outerPen(Gdiplus::Color(85, accent.GetR(), accent.GetG(), accent.GetB()), 1.1f * s);
-                    g.DrawLine(&outerPen, pts[0], pts[3]);
-                    g.DrawLine(&outerPen, pts[1], pts[4]);
-
-                    // Yaw symmetry axis: eye midpoint -> nose tip
-                    Gdiplus::PointF eyeMid((pts[0].X + pts[1].X) * 0.5f, (pts[0].Y + pts[1].Y) * 0.5f);
-                    Gdiplus::Pen yawPen(Gdiplus::Color(190, 241, 245, 249), 1.2f * s);
-                    yawPen.SetDashStyle(Gdiplus::DashStyleDot);
-                    g.DrawLine(&yawPen, eyeMid, pts[2]);
-                }
-
-                // Animated keypoint nodes + labels
-                const wchar_t* labels[5] = {L"R-EYE", L"L-EYE", L"NOSE", L"R-MTH", L"L-MTH"};
-                const float pulse = static_cast<float>(0.5 + 0.5 * std::sin(tSec * 4.5));
-                const bool showLabels = bwPx >= 115.f * s;
-                for (int i = 0; i < 5; ++i) {
-                    const float ringR = (5.5f + 3.0f * pulse) * s;
-                    Gdiplus::Pen ringPen(Gdiplus::Color(static_cast<BYTE>(110 + 90 * (1.f - pulse)), accent.GetR(), accent.GetG(), accent.GetB()), 1.4f * s);
-                    g.DrawEllipse(&ringPen, pts[i].X - ringR, pts[i].Y - ringR, ringR * 2.f, ringR * 2.f);
-
-                    const float darkR = 4.2f * s;
-                    Gdiplus::SolidBrush halo(Gdiplus::Color(220, 8, 12, 21));
-                    g.FillEllipse(&halo, pts[i].X - darkR, pts[i].Y - darkR, darkR * 2.f, darkR * 2.f);
-
-                    const float dotR = 2.8f * s;
-                    Gdiplus::SolidBrush dot(Gdiplus::Color(255, 248, 250, 252));
-                    g.FillEllipse(&dot, pts[i].X - dotR, pts[i].Y - dotR, dotR * 2.f, dotR * 2.f);
-
-                    if (showLabels) {
-                        Gdiplus::SolidBrush lblBg(Gdiplus::Color(150, 8, 12, 21));
-                        const float lx = pts[i].X + 7.f * s;
-                        const float ly = pts[i].Y - 7.f * s;
-                        g.DrawString(labels[i], -1, &fMicro, Gdiplus::PointF(lx + 1.f, ly + 1.f), &lblBg);
-                        g.DrawString(labels[i], -1, &fMicro, Gdiplus::PointF(lx, ly), &txtPrimary);
+                    const std::uint32_t count = std::min(hdr.pointCount, facelogon::win::kLiveMaxPoints);
+                    Gdiplus::Pen trail(Gdiplus::Color(150, accent.GetR(), accent.GetG(), accent.GetB()), 1.2f * s);
+                    Gdiplus::SolidBrush halo(Gdiplus::Color(180, 8, 12, 21));
+                    Gdiplus::SolidBrush dot(Gdiplus::Color(255, accent.GetR(), accent.GetG(), accent.GetB()));
+                    for (std::uint32_t i = 0; i < count; ++i) {
+                        const auto& point = hdr.points[i];
+                        if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
+                            !std::isfinite(point.originX) || !std::isfinite(point.originY) ||
+                            point.x < 0.f || point.x > 1.f || point.y < 0.f || point.y > 1.f) {
+                            continue;
+                        }
+                        const float x = mapX(point.x);
+                        const float y = mapY(point.y);
+                        g.DrawLine(&trail, mapX(point.originX), mapY(point.originY), x, y);
+                        const float haloR = 3.0f * s;
+                        const float dotR = 1.9f * s;
+                        g.FillEllipse(&halo, x - haloR, y - haloR, haloR * 2.f, haloR * 2.f);
+                        g.FillEllipse(&dot, x - dotR, y - dotR, dotR * 2.f, dotR * 2.f);
                     }
                 }
 
                 // Floating score tag above bounding box
                 {
-                    std::wstring tag = L"YuNet " + FormatPct(hdr.detectConfidence);
+                    std::wstring tag = std::to_wstring(hdr.pointCount) + L" tracked points";
                     if (hasRef) {
                         tag += L"  •  Sim " + FormatFloat(bestSim, 3);
                     }
@@ -763,7 +708,7 @@ void PaintLiveWindow(LiveState* st, HDC hdc) {
             const float hx = vx + 12.f * s;
             const float hy = vy + 12.f * s;
             const bool isPaused = st->paused.load();
-            std::wstring hudText = isPaused ? L"PAUSED" : (hasFrame ? (L"LIVE  •  " + FormatFloat(hdr.fps, 0) + L" FPS") : L"CONNECTING");
+            std::wstring hudText = isPaused ? L"PAUSED" : (hasFrame ? (L"VERIFY  •  " + FormatFloat(hdr.fps, 0) + L" FPS") : L"CONNECTING");
             const float pillW = 128.f * s;
             const float pillH = 26.f * s;
             Gdiplus::SolidBrush hudBg(Gdiplus::Color(195, 11, 17, 30));
@@ -784,16 +729,30 @@ void PaintLiveWindow(LiveState* st, HDC hdc) {
             }
         }
 
-        // Bottom-left honest pipeline attribution pill
-        {
+        // Current verification state, taken from the same checks as sign-in.
+        if (hasFrame && faceDetected) {
             const float bx = vx + 12.f * s;
-            const float bh = 22.f * s;
+            const float bh = 66.f * s;
             const float by = vy + vh - bh - 10.f * s;
-            const float bw = std::min(vw - 24.f * s, 300.f * s);
-            Gdiplus::SolidBrush pillBg(Gdiplus::Color(175, 11, 17, 30));
+            const float bw = vw - 24.f * s;
+            Gdiplus::SolidBrush pillBg(Gdiplus::Color(215, 11, 17, 30));
             FillRoundRect(g, pillBg, bx, by, bw, bh, 6.f * s);
-            g.DrawString(L"YuNet 5-pt  •  SFace 128-D  •  MiniFASNet V2 + V1SE", -1, &fMicro,
-                         Gdiplus::PointF(bx + 9.f * s, by + 5.f * s), &txtMuted);
+
+            const std::wstring first = L"Frame " + std::to_wstring(hdr.scanFrames) + L"   •   " +
+                std::to_wstring(hdr.pointCount) + L" / 150 tracked points   •   Anti-spoof: " +
+                ((hdr.flags & facelogon::win::kLiveFlagAntiSpoofPass) ? L"passed" : L"checking");
+            std::wstring facial = L"Blink / smile: waiting";
+            if (hdr.flags & facelogon::win::kLiveFlagBlink) facial = L"Blink: detected";
+            else if (hdr.flags & facelogon::win::kLiveFlagSmile) facial = L"Smile: detected";
+            const std::wstring second = L"3D readings: " + std::to_wstring(hdr.depthHits) +
+                L"   •   Flat readings: " + std::to_wstring(hdr.planarHits) + L"   •   " + facial;
+            std::wstring third = L"Screen checks: no device detected";
+            if (screenFlag) third = L"Screen checks: screen detected";
+            else if (hdr.flags & facelogon::win::kLiveFlagPartialBorder) third = L"Screen checks: possible device edge";
+            else if (hdr.flags & facelogon::win::kLiveFlagRigidContext) third = L"Screen checks: face and surroundings move together";
+            g.DrawString(first.c_str(), -1, &fSmall, Gdiplus::PointF(bx + 9.f * s, by + 7.f * s), &txtPrimary);
+            g.DrawString(second.c_str(), -1, &fSmall, Gdiplus::PointF(bx + 9.f * s, by + 26.f * s), &txtPrimary);
+            g.DrawString(third.c_str(), -1, &fSmall, Gdiplus::PointF(bx + 9.f * s, by + 45.f * s), &txtPrimary);
         }
 
         g.Restore(savedState);
@@ -891,8 +850,8 @@ void PaintLiveWindow(LiveState* st, HDC hdc) {
             }
             g.DrawString(subLive.c_str(), -1, &fSmall, Gdiplus::PointF(px + cardPad, cy + (compact ? 45.f : 50.f) * s), &txtPrimary);
             if (!compact) {
-                std::wstring depthTxt = depthVerified ? (depthPlanar ? L"Planar" : (L"3D " + FormatFloat(hdr.parallax, 3))) : L"Turn for 3D";
-                const std::wstring thrNote = L"Parallax: " + depthTxt + L"  •  Moire: " + FormatFloat(hdr.moire, 2) + L"  •  Challenge: On";
+                std::wstring depthTxt = depthVerified ? (depthPlanar ? L"Planar" : (L"3D " + FormatFloat(hdr.parallax, 3))) : L"Waiting";
+                const std::wstring thrNote = L"Parallax: " + depthTxt + L"  •  Moire: " + FormatFloat(hdr.moire, 2) + L"  •  Natural liveness";
                 g.DrawString(thrNote.c_str(), -1, &fSmall, Gdiplus::PointF(px + cardPad, cy + 69.f * s), &txtMuted);
             }
             cy += hLive + cardGap;
@@ -1248,7 +1207,7 @@ int RunLiveFaceMapWindow(HINSTANCE instance, HWND parent, const facelogon::win::
         EnableWindow(parent, FALSE);
     }
 
-    HWND hwnd = CreateWindowExW(0, kLiveClassName, L"FaceLogon — Live Face Map", kLiveStyle,
+    HWND hwnd = CreateWindowExW(0, kLiveClassName, L"FaceLogon — Verification View", kLiveStyle,
                                 CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
                                 parent, nullptr, instance, &state);
     if (hwnd != nullptr) {
