@@ -23,6 +23,8 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdlib>
+#include <deque>
+#include <vector>
 #include <future>
 #include <iostream>
 #include <mutex>
@@ -258,20 +260,35 @@ public:
         }
     }
 
+    struct CapturedGray {
+        cv::Mat image;
+        Clock::time_point time;
+    };
+
     // Waits up to waitMs for a frame newer than the last one returned.
     bool Next(cv::Mat* frame, int waitMs) {
         std::unique_lock<std::mutex> lock(mutex_);
         if (!ready_.wait_for(lock, std::chrono::milliseconds(waitMs), [this] { return seq_ != taken_ || stop_.load(); })) {
             return false;
         }
-        if (seq_ == taken_) {
-            return false;
+        if (seq_ != taken_) {
+            taken_ = seq_;
+            *frame = latest_;
+            latest_ = cv::Mat();
+            intermediate_.clear();
+            if (!pending_.empty()) {
+                currentTime_ = pending_.back().time;
+                pending_.pop_back();
+                intermediate_.assign(pending_.begin(), pending_.end());
+                pending_.clear();
+            }
+            return !frame->empty();
         }
-        taken_ = seq_;
-        *frame = latest_;
-        latest_ = cv::Mat();
-        return !frame->empty();
+        return false;
     }
+
+    const std::vector<CapturedGray>& intermediate() const { return intermediate_; }
+    Clock::time_point currentTime() const { return currentTime_; }
 
     int failures() const { return failures_.load(); }
 
@@ -292,6 +309,20 @@ private:
             }
             {
                 std::lock_guard<std::mutex> lock(mutex_);
+                cv::Mat gray;
+                if (frame.channels() == 3) {
+                    cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
+                } else if (frame.channels() == 4) {
+                    cv::cvtColor(frame, gray, cv::COLOR_BGRA2GRAY);
+                } else if (frame.channels() == 1) {
+                    gray = frame.clone();
+                }
+                if (!gray.empty() && gray.cols > 640) {
+                    const float shrink = 640.f / static_cast<float>(gray.cols);
+                    cv::resize(gray, gray, cv::Size(), shrink, shrink, cv::INTER_AREA);
+                }
+                pending_.push_back(CapturedGray{gray, Clock::now()});
+                while (pending_.size() > 9) pending_.pop_front();
                 latest_ = frame;
                 ++seq_;
             }
@@ -305,11 +336,25 @@ private:
     std::mutex mutex_;
     std::condition_variable ready_;
     cv::Mat latest_;
+    std::deque<CapturedGray> pending_;
+    std::vector<CapturedGray> intermediate_;
+    Clock::time_point currentTime_{};
     std::uint64_t seq_ = 0;
     std::uint64_t taken_ = 0;
     std::atomic<bool> stop_{false};
     std::atomic<int> failures_{0};
 };
+
+long long CaptureMs(Clock::time_point time) {
+    return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count());
+}
+
+void AddCapturedFacialFrames(LivenessProbe& probe, const FrameGrabber& grabber) {
+    for (const auto& captured : grabber.intermediate()) {
+        probe.addFacialFrame(captured.image, CaptureMs(captured.time));
+    }
+    probe.setFacialTime(CaptureMs(grabber.currentTime()));
+}
 
 }  // namespace
 
@@ -523,6 +568,9 @@ int RunHelper(const HelperOptions& options) {
                     if (++missedFaces >= 5) {
                         liveness->markUncertain("face_lost");
                     }
+                    if (missedFaces == 3) {
+                        liveness->interruptFacial(CaptureMs(grabber.currentTime()));
+                    }
                 }
                 processMs += MsSince(frameStart);
                 continue;
@@ -578,6 +626,7 @@ int RunHelper(const HelperOptions& options) {
                     liveness->markUncertain("multiple_faces");
                 }
             }
+            AddCapturedFacialFrames(*liveness, grabber);
             liveness->addFrame(frame, faceRow, MsSince(started));
             if (liveness->takePrompt()) {
                 std::cout << "FACELOGON_PROMPT challenge=" << facelogon::challengeName(liveness->challenge()) << "\n"
@@ -774,6 +823,7 @@ int RunLiveStream(const HelperOptions& options) {
         FrameGrabber grabber(camera);
         auto lastFpsTick = Clock::now();
         long long liveFinishedMs = -1;
+        int liveMissedFaces = 0;
         int fpsFrames = 0;
         float currentFps = 0.f;
 
@@ -827,6 +877,14 @@ int RunLiveStream(const HelperOptions& options) {
             if (liveness && !found && liveFinishedMs >= 0) {
                 liveness->resetScan();
                 liveFinishedMs = -1;
+            }
+            if (liveness && !found) {
+                ++liveMissedFaces;
+                if (liveMissedFaces == 3) {
+                    liveness->interruptFacial(CaptureMs(grabber.currentTime()));
+                }
+            } else if (found) {
+                liveMissedFaces = 0;
             }
             hdr.detectMs = static_cast<float>(std::chrono::duration<double, std::milli>(Clock::now() - tDet0).count());
             if (dark) {
@@ -882,6 +940,7 @@ int RunLiveStream(const HelperOptions& options) {
                         liveness->resetScan();
                         liveFinishedMs = -1;
                     }
+                    AddCapturedFacialFrames(*liveness, grabber);
                     liveness->addFrame(frame, faceRow, nowMs);
                     liveness->fillLive(&hdr);
                     if (liveFinishedMs < 0 && (liveness->verdict().passed || liveness->settled())) {

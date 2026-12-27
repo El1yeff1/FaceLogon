@@ -10,6 +10,7 @@
 ## Improvements
 
 - The default sign-in mode no longer asks you to turn your head left, right, or up.
+- Improved blink and smile detection for quick or partial blinks, subtle smiles, changing light, glasses, and different distances from the camera.
 - The new Verification view shows the actual verification process and up to 150 points tracked on the face.
 - Upgrades preserve existing settings and enrolled faces. Password and PIN sign-in remain available.
 

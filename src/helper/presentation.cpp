@@ -1,5 +1,6 @@
 #include "helper/presentation.hpp"
 
+#include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/video/tracking.hpp>
 
@@ -228,31 +229,165 @@ float PeriodicScreenScore(const cv::Mat& frame, const cv::Rect& face) {
     return best;
 }
 
-facelogon::FacialSample FacialAnalyzer::analyze(const cv::Mat& gray, const facelogon::Landmarks5& marks) {
+namespace {
+
+cv::Mat Homogeneous(const cv::Mat& m) {
+    cv::Mat h = cv::Mat::eye(3, 3, CV_64F);
+    for (int y = 0; y < 2; ++y)
+        for (int x = 0; x < 3; ++x)
+            h.at<double>(y, x) = m.at<double>(y, x);
+    return h;
+}
+
+cv::Point2f TransformPoint(const cv::Mat& m, cv::Point2f p) {
+    return cv::Point2f(
+        static_cast<float>(m.at<double>(0, 0) * p.x + m.at<double>(0, 1) * p.y + m.at<double>(0, 2)),
+        static_cast<float>(m.at<double>(1, 0) * p.x + m.at<double>(1, 1) * p.y + m.at<double>(1, 2)));
+}
+
+float VerticalDetail(const cv::Mat& image, const cv::Rect& r) {
+    cv::Mat gy;
+    const cv::Mat kernel = (cv::Mat_<float>(3, 1) << -1.f, 0.f, 1.f);
+    cv::filter2D(image(r), gy, CV_32F, kernel);
+    return static_cast<float>(cv::norm(gy, cv::NORM_L1) / static_cast<double>(r.area()));
+}
+
+float LocalDifference(const cv::Mat& a, const cv::Mat& b, const cv::Rect& r) {
+    cv::Mat diff;
+    cv::subtract(a(r), b(r), diff);
+    const float offset = static_cast<float>(cv::mean(diff)[0]);
+    diff -= offset * 0.65f;
+    return static_cast<float>(cv::norm(diff, cv::NORM_L1) / static_cast<double>(r.area()));
+}
+
+}  // namespace
+
+void CorrectLocalLighting(cv::Mat& current, const cv::Mat& baseline, const cv::Rect& region,
+                          int expandX, int expandY) {
+    cv::Rect outer(region.x - expandX, region.y - expandY,
+                   region.width + 2 * expandX, region.height + 2 * expandY);
+    outer &= cv::Rect(0, 0, current.cols, current.rows);
+    const double cx = region.x + region.width * 0.5;
+    const double cy = region.y + region.height * 0.5;
+    cv::Matx33d ata = cv::Matx33d::zeros();
+    cv::Vec3d atb(0, 0, 0);
+    std::vector<cv::Vec4d> samples;
+    for (int y = outer.y; y < outer.y + outer.height; y += 2) {
+        for (int x = outer.x; x < outer.x + outer.width; x += 2) {
+            if (region.contains(cv::Point(x, y))) continue;
+            const double b = baseline.at<float>(y, x);
+            const double c = current.at<float>(y, x);
+            samples.emplace_back(b, (x - cx) / 40.0, (y - cy) / 40.0, c - b);
+        }
+    }
+    cv::Vec3d fit(0, 0, 0);
+    for (int iteration = 0; iteration < 2; ++iteration) {
+        ata = cv::Matx33d::zeros();
+        atb = cv::Vec3d(0, 0, 0);
+        for (const auto& p : samples) {
+            const double residual = p[3] - (fit[0] * p[0] + fit[1] + fit[2] * p[1]);
+            const double weight = iteration == 0 ? 1.0 : 1.0 / (1.0 + std::fabs(residual) / 0.04);
+            const double v[3] = {p[0], 1.0, p[1]};
+            for (int i = 0; i < 3; ++i) {
+                atb[i] += weight * v[i] * p[3];
+                for (int j = 0; j < 3; ++j) ata(i, j) += weight * v[i] * v[j];
+            }
+        }
+        for (int i = 0; i < 3; ++i) ata(i, i) += 0.02;
+        if (!cv::solve(ata, atb, fit, cv::DECOMP_SVD)) return;
+    }
+    if (!std::isfinite(fit[0]) || !std::isfinite(fit[1]) || !std::isfinite(fit[2]) ||
+        std::fabs(fit[0]) > 0.6 || std::fabs(fit[1]) > 0.6 || std::fabs(fit[2]) > 0.6) return;
+    for (int y = region.y; y < region.y + region.height; ++y) {
+        for (int x = region.x; x < region.x + region.width; ++x) {
+            current.at<float>(y, x) = static_cast<float>(
+                (current.at<float>(y, x) - fit[1] - fit[2] * (x - cx) / 40.0) / (1.0 + fit[0]));
+        }
+    }
+}
+
+float AlignmentScore(const cv::Mat& gray, const cv::Mat& transform, const cv::Mat& baseline) {
+    cv::Mat image;
+    cv::warpAffine(gray, image, transform, baseline.size(), cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+    image.convertTo(image, CV_32F);
+    cv::GaussianBlur(image, image, cv::Size(5, 5), 0);
+    const cv::Rect patches[] = {
+        cv::Rect(70, 35, 60, 22), cv::Rect(88, 62, 24, 64),
+        cv::Rect(25, 100, 30, 35), cv::Rect(145, 100, 30, 35),
+        cv::Rect(75, 188, 50, 20)};
+    std::vector<float> scores;
+    for (const auto& r : patches) {
+        cv::Scalar ma, da, mb, db;
+        cv::meanStdDev(image(r), ma, da);
+        cv::meanStdDev(baseline(r), mb, db);
+        cv::Mat x = (image(r) - ma[0]) / std::max(8.0, da[0]);
+        cv::Mat y = (baseline(r) - mb[0]) / std::max(0.06, db[0]);
+        cv::Mat diff;
+        cv::absdiff(x, y, diff);
+        scores.push_back(static_cast<float>(cv::mean(diff)[0]));
+    }
+    std::sort(scores.begin(), scores.end());
+    return (scores[0] + scores[1] + scores[2] + scores[3]) / 4.f;
+}
+
+void FacialAnalyzer::setBaseline(const cv::Mat& gray, const cv::Mat& transform, const cv::Mat& aligned,
+                                 const cv::Rect& mouth) {
+    baseGray_ = gray.clone();
+    baseTransform_ = transform.clone();
+    baseline_ = aligned.clone();
+    mouth_ = mouth;
+    changed_ = 0;
+    unstable_ = 0;
+    opening_ = 0;
+    changedSince_ = -1;
+
+    cv::Mat mask = cv::Mat::zeros(aligned.size(), CV_8U);
+    cv::ellipse(mask, cv::Point(100, 100), cv::Size(76, 91), 0, 0, 360, cv::Scalar(255), cv::FILLED);
+    cv::rectangle(mask, cv::Rect(28, 59, 145, 40), cv::Scalar(0), cv::FILLED);
+    // The bridge of the nose remains stable while the eyes close.
+    cv::rectangle(mask, cv::Rect(91, 59, 18, 40), cv::Scalar(255), cv::FILLED);
+    cv::Rect mouthMask(mouth.x - 12, mouth.y - 15, mouth.width + 24, mouth.height + 30);
+    mouthMask &= cv::Rect(0, 0, mask.cols, mask.rows);
+    cv::rectangle(mask, mouthMask, cv::Scalar(0), cv::FILLED);
+
+    cv::Mat image;
+    aligned.convertTo(image, CV_8U, 127.0);
+    cv::Mat enhanced;
+    cv::normalize(image, enhanced, 0, 255, cv::NORM_MINMAX);
+    std::vector<cv::Point2f> points;
+    cv::goodFeaturesToTrack(enhanced, points, 100, 0.005, 4.0, mask, 3);
+    if (points.size() < 20) {
+        cv::goodFeaturesToTrack(enhanced, points, 100, 0.001, 3.0, mask, 3);
+    }
+    cv::Mat inverse;
+    cv::invertAffineTransform(transform, inverse);
+    basePoints_.clear();
+    for (const auto& p : points) basePoints_.push_back(TransformPoint(inverse, p));
+
+    cv::Scalar mean, deviation;
+    cv::meanStdDev(aligned(cv::Rect(35, 40, 130, 150)), mean, deviation);
+    contrastGain_ = std::clamp(0.15f / std::max(0.04f, static_cast<float>(deviation[0])), 1.0f, 1.6f);
+}
+
+facelogon::FacialSample FacialAnalyzer::analyze(const cv::Mat& gray, const facelogon::Landmarks5& marks,
+                                                std::int64_t timeMs) {
     facelogon::FacialSample sample;
-    if (gray.empty()) return sample;
+    if (gray.empty() || gray.type() != CV_8U) return sample;
+    for (const auto& p : marks.p) {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y)) return sample;
+    }
     cv::Point2f a(marks.p[0].x, marks.p[0].y);
     cv::Point2f b(marks.p[1].x, marks.p[1].y);
     if (b.x < a.x) std::swap(a, b);
     const float distance = static_cast<float>(cv::norm(b - a));
-    if (!(distance >= 16.f)) return sample;
+    if (!(distance >= 12.f)) return sample;
     const cv::Point2f u = (b - a) * (1.f / distance);
     const cv::Point2f v(-u.y, u.x);
     const cv::Point2f mid = (a + b) * 0.5f;
     const float scale = 80.f / distance;
-    cv::Mat transform = (cv::Mat_<double>(2, 3) <<
+    cv::Mat landmark = (cv::Mat_<double>(2, 3) <<
         u.x * scale, u.y * scale, 100.f - (u.x * mid.x + u.y * mid.y) * scale,
         v.x * scale, v.y * scale, 80.f - (v.x * mid.x + v.y * mid.y) * scale);
-    cv::Mat aligned;
-    cv::warpAffine(gray, aligned, transform, cv::Size(200, 220), cv::INTER_LINEAR, cv::BORDER_REPLICATE);
-    aligned.convertTo(aligned, CV_32F);
-    cv::GaussianBlur(aligned, aligned, cv::Size(3, 3), 0);
-
-    const cv::Rect left(42, 70, 37, 21);
-    const cv::Rect right(122, 70, 37, 21);
-    const cv::Rect nose(88, 88, 24, 40);
-    const cv::Rect cheekLeft(35, 108, 30, 22);
-    const cv::Rect cheekRight(135, 108, 30, 22);
 
     const cv::Point2f mouthMid(
         (marks.p[3].x + marks.p[4].x) * 0.5f,
@@ -260,49 +395,211 @@ facelogon::FacialSample FacialAnalyzer::analyze(const cv::Mat& gray, const facel
     const cv::Point2f relative = mouthMid - mid;
     const int mouthX = static_cast<int>(std::lround(100.f + relative.dot(u) * scale));
     const int mouthY = static_cast<int>(std::lround(80.f + relative.dot(v) * scale));
-    const cv::Rect mouth(std::clamp(mouthX - 34, 0, 132), std::clamp(mouthY - 15, 0, 190), 68, 30);
+    const cv::Rect initialMouth(std::clamp(mouthX - 39, 0, 122), std::clamp(mouthY - 19, 0, 180), 78, 40);
+
+    cv::Mat transform = landmark.clone();
+    bool tracked = false;
+    if (!baseline_.empty() && baseGray_.size() == gray.size() && basePoints_.size() >= 6) {
+        const cv::Mat mapping = Homogeneous(landmark).inv() * Homogeneous(baseTransform_);
+        const cv::Mat prediction = mapping(cv::Rect(0, 0, 3, 2)).clone();
+        std::vector<cv::Point2f> forward, backward;
+        for (const auto& p : basePoints_) forward.push_back(TransformPoint(prediction, p));
+        std::vector<unsigned char> ok1, ok2;
+        std::vector<float> err1, err2;
+        const cv::TermCriteria term(cv::TermCriteria::EPS | cv::TermCriteria::COUNT, 25, 0.02);
+        cv::calcOpticalFlowPyrLK(baseGray_, gray, basePoints_, forward, ok1, err1, cv::Size(21, 21), 3, term,
+                                 cv::OPTFLOW_USE_INITIAL_FLOW);
+        backward = basePoints_;
+        cv::calcOpticalFlowPyrLK(gray, baseGray_, forward, backward, ok2, err2, cv::Size(21, 21), 3, term,
+                                 cv::OPTFLOW_USE_INITIAL_FLOW);
+        std::vector<cv::Point2f> from, to;
+        const float tolerance = std::max(0.8f, distance * 0.025f);
+        for (std::size_t i = 0; i < basePoints_.size(); ++i) {
+            if (!ok1[i] || !ok2[i]) continue;
+            if (!std::isfinite(forward[i].x) || !std::isfinite(forward[i].y)) continue;
+            if (cv::norm(backward[i] - basePoints_[i]) > tolerance) continue;
+            from.push_back(basePoints_[i]);
+            to.push_back(forward[i]);
+        }
+        if (from.size() >= 6) {
+            cv::Mat inliers;
+            const cv::Mat motion = cv::estimateAffinePartial2D(
+                from, to, inliers, cv::RANSAC, std::max(1.0, static_cast<double>(distance) * 0.025), 150, 0.99);
+            if (!motion.empty() && cv::countNonZero(inliers) >= 6) {
+                const double s = std::hypot(motion.at<double>(0, 0), motion.at<double>(1, 0));
+                if (s > 0.55 && s < 1.8) {
+                    const cv::Mat combined = Homogeneous(baseTransform_) * Homogeneous(motion).inv();
+                    const cv::Mat candidate = combined(cv::Rect(0, 0, 3, 2)).clone();
+                    const cv::Point2f center = TransformPoint(candidate, mid);
+                    if (std::isfinite(center.x) && std::isfinite(center.y) &&
+                        cv::norm(center - cv::Point2f(100.f, 80.f)) < 35.f) {
+                        transform = candidate;
+                        tracked = true;
+                    }
+                }
+            }
+        }
+    }
+
+    float alignmentScore = 0.f;
+    if (!baseline_.empty()) {
+        float bestScore = AlignmentScore(gray, transform, baseline_);
+        if (tracked) {
+            const float landmarkScore = AlignmentScore(gray, landmark, baseline_);
+            if (landmarkScore + 0.03f < bestScore) {
+                transform = landmark.clone();
+                bestScore = landmarkScore;
+            }
+        }
+        if (bestScore > 0.35f) {
+            for (const int step : {4, 2, 1}) {
+                const cv::Mat center = transform.clone();
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        cv::Mat candidate = center.clone();
+                        candidate.at<double>(0, 2) += dx * step;
+                        candidate.at<double>(1, 2) += dy * step;
+                        const float score = AlignmentScore(gray, candidate, baseline_);
+                        if (score < bestScore) {
+                            bestScore = score;
+                            transform = candidate;
+                        }
+                    }
+                }
+            }
+        }
+        alignmentScore = bestScore;
+    }
+
+    cv::Mat aligned;
+    cv::warpAffine(gray, aligned, transform, cv::Size(200, 220), cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+    aligned.convertTo(aligned, CV_32F);
+    cv::GaussianBlur(aligned, aligned, cv::Size(5, 5), 0);
+
+    const cv::Rect left(43, 71, 35, 19);
+    const cv::Rect right(122, 71, 35, 19);
+    const cv::Rect forehead(72, 35, 56, 20);
+    const cv::Rect nose(90, 78, 20, 48);
+    const cv::Rect chin(78, 190, 44, 18);
 
     const float reference = static_cast<float>(
-        (cv::mean(aligned(nose))[0] + cv::mean(aligned(cheekLeft))[0] + cv::mean(aligned(cheekRight))[0]) / 3.0);
-    if (reference < 15.f) return sample;
-    aligned /= std::max(25.f, reference);
+        (cv::mean(aligned(forehead))[0] + cv::mean(aligned(nose))[0] + cv::mean(aligned(chin))[0]) / 3.0);
+    if (reference < 8.f) return sample;
+    aligned /= std::max(12.f, reference);
 
     if (baseline_.empty()) {
-        baseline_ = aligned.clone();
+        setBaseline(gray, transform, aligned, initialMouth);
         sample.valid = true;
         return sample;
     }
 
-    std::vector<float> shifts;
-    for (const auto& r : {nose, cheekLeft, cheekRight}) {
-        shifts.push_back(static_cast<float>(cv::mean(aligned(r))[0] - cv::mean(baseline_(r))[0]));
+    // Fit brightness, contrast and a gradual lighting change on stable parts of the face.
+    cv::Matx<double, 4, 4> ata = cv::Matx<double, 4, 4>::zeros();
+    cv::Vec<double, 4> atb(0, 0, 0, 0);
+    for (const auto& r : {forehead, nose, chin}) {
+        for (int y = r.y; y < r.y + r.height; y += 2) {
+            for (int x = r.x; x < r.x + r.width; x += 2) {
+                const double values[4] = {
+                    baseline_.at<float>(y, x), 1.0, (x - 100) / 100.0, (y - 100) / 100.0};
+                const double target = aligned.at<float>(y, x);
+                for (int i = 0; i < 4; ++i) {
+                    atb[i] += values[i] * target;
+                    for (int j = 0; j < 4; ++j) ata(i, j) += values[i] * values[j];
+                }
+            }
+        }
     }
-    const float shift = MedianOf(shifts);
-    sample.stable = (PatchDifference(aligned, baseline_, nose, shift) +
-                     PatchDifference(aligned, baseline_, cheekLeft, shift) +
-                     PatchDifference(aligned, baseline_, cheekRight, shift)) / 3.f;
-    sample.leftEye = PatchDifference(aligned, baseline_, left, shift);
-    sample.rightEye = PatchDifference(aligned, baseline_, right, shift);
-    sample.mouth = PatchDifference(aligned, baseline_, mouth, shift);
-    sample.leftReduced = EyeDetail(aligned, left) < EyeDetail(baseline_, left) * 0.88f;
-    sample.rightReduced = EyeDetail(aligned, right) < EyeDetail(baseline_, right) * 0.88f;
-    sample.valid = true;
+    for (int i = 0; i < 4; ++i) ata(i, i) += 0.01;
+    cv::Vec<double, 4> light;
+    if (cv::solve(ata, atb, light, cv::DECOMP_SVD) && light[0] > 0.65 && light[0] < 1.5 &&
+        std::fabs(light[1]) < 0.8 && std::fabs(light[2]) < 0.8 && std::fabs(light[3]) < 0.8) {
+        for (int y = 0; y < aligned.rows; ++y) {
+            float* row = aligned.ptr<float>(y);
+            for (int x = 0; x < aligned.cols; ++x) {
+                const double offset = light[1] + light[2] * (x - 100) / 100.0 + light[3] * (y - 100) / 100.0;
+                row[x] = static_cast<float>((row[x] - offset) / light[0]);
+            }
+        }
+    } else {
+        const float shift = static_cast<float>(cv::mean(aligned(nose))[0] - cv::mean(baseline_(nose))[0]);
+        aligned -= shift;
+    }
 
-    const bool quiet = sample.stable < 0.08f && sample.leftEye < 0.055f &&
-                       sample.rightEye < 0.055f && sample.mouth < 0.07f;
+    CorrectLocalLighting(aligned, baseline_, left, 12, 12);
+    CorrectLocalLighting(aligned, baseline_, right, 12, 12);
+    CorrectLocalLighting(aligned, baseline_, mouth_, 12, 12);
+
+    std::vector<float> stableValues = {
+        PatchDifference(aligned, baseline_, forehead, 0.f),
+        PatchDifference(aligned, baseline_, nose, 0.f),
+        PatchDifference(aligned, baseline_, chin, 0.f)};
+    std::sort(stableValues.begin(), stableValues.end());
+    sample.stable = (stableValues[0] + stableValues[1]) * 0.5f * contrastGain_;
+
+    sample.leftEye = LocalDifference(aligned, baseline_, left) * contrastGain_;
+    sample.rightEye = LocalDifference(aligned, baseline_, right) * contrastGain_;
+    sample.mouth = LocalDifference(aligned, baseline_, mouth_) * contrastGain_;
+
+    const cv::Rect mouthLeft(mouth_.x, mouth_.y, mouth_.width / 2, mouth_.height);
+    const cv::Rect mouthRight(mouth_.x + mouth_.width / 2, mouth_.y, mouth_.width / 2, mouth_.height);
+    const float ml = LocalDifference(aligned, baseline_, mouthLeft) * contrastGain_;
+    const float mr = LocalDifference(aligned, baseline_, mouthRight) * contrastGain_;
+    sample.mouthBalance = std::min(ml, mr) / std::max(0.001f, std::max(ml, mr));
+
+    auto eyeChanged = [&](const cv::Rect& r, float difference) {
+        const float detail = EyeDetail(aligned, r);
+        const float before = EyeDetail(baseline_, r);
+        const float vertical = VerticalDetail(aligned, r);
+        const float verticalBefore = VerticalDetail(baseline_, r);
+        return detail < before * 0.97f || vertical < verticalBefore * 0.97f ||
+               difference > std::max(0.045f, sample.stable * 1.8f + 0.015f);
+    };
+    sample.leftReduced = eyeChanged(left, sample.leftEye);
+    sample.rightReduced = eyeChanged(right, sample.rightEye);
+    sample.valid = true;
+    sample.detailed = true;
+
+    if (!tracked && basePoints_.size() >= 6 && alignmentScore > 0.35f) {
+        // Landmark alignment is still usable, but repeated loss starts a new reference.
+        sample.trackingLost = true;
+    }
+
+    // If the scan began with closed eyes, use the subsequently opened eyes as the reference.
+    const bool openedLeft = EyeDetail(aligned, left) > EyeDetail(baseline_, left) * 1.35f &&
+                            sample.leftEye > 0.06f;
+    const bool openedRight = EyeDetail(aligned, right) > EyeDetail(baseline_, right) * 1.35f &&
+                             sample.rightEye > 0.06f;
+    opening_ = openedLeft && openedRight && sample.stable < 0.10f ? opening_ + 1 : 0;
+    if (opening_ >= 2) {
+        setBaseline(gray, transform, aligned, mouth_);
+        sample = facelogon::FacialSample{};
+        sample.valid = true;
+        sample.detailed = true;
+        sample.reset = true;
+        return sample;
+    }
+
+    const bool quiet = sample.stable < 0.08f && sample.leftEye < 0.035f &&
+                       sample.rightEye < 0.035f && sample.mouth < 0.040f;
     if (quiet) {
-        cv::addWeighted(baseline_, 0.90, aligned - shift, 0.10, 0.0, baseline_);
+        cv::addWeighted(baseline_, 0.94, aligned, 0.06, 0.0, baseline_);
         changed_ = 0;
         unstable_ = 0;
+        changedSince_ = -1;
     } else {
         ++changed_;
-        unstable_ = sample.stable > 0.16f ? unstable_ + 1 : 0;
-        // Adapt after a sustained change of pose or expression.
-        if (unstable_ >= 2 || changed_ >= 30) {
-            baseline_ = aligned.clone();
-            changed_ = 0;
-            unstable_ = 0;
-            sample.valid = false;
+        if (changedSince_ < 0) changedSince_ = timeMs;
+        unstable_ = (sample.stable > 0.18f || sample.trackingLost) ? unstable_ + 1 : 0;
+        const bool expired = timeMs >= 0 && changedSince_ >= 0
+                                 ? timeMs - changedSince_ >= 3500
+                                 : changed_ >= 70;
+        if (unstable_ >= 3 || expired) {
+            setBaseline(gray, transform, aligned, tracked ? mouth_ : initialMouth);
+            sample = facelogon::FacialSample{};
+            sample.valid = true;
+            sample.detailed = true;
+            sample.reset = true;
         }
     }
     return sample;

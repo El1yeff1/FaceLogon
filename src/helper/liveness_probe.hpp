@@ -25,6 +25,10 @@ public:
         return PassiveScore(frame, faceRow, v2, v1se);
     }
     void addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::int64_t timeMs);
+    // Analyze a captured frame that the main scan skipped, using the previous face position.
+    void addFacialFrame(const cv::Mat& gray, std::int64_t captureMs);
+    void setFacialTime(std::int64_t captureMs) { facialCaptureMs_ = captureMs; }
+    void interruptFacial(std::int64_t captureMs);
 
     facelogon::LivenessVerdict verdict() const;
     // True once more frames cannot change the outcome: the challenge has
@@ -119,6 +123,11 @@ private:
     const char* challengeReason_ = "none";
 
     FacialAnalyzer facial_;
+    facelogon::Landmarks5 facialMarks_{};
+    cv::Size facialSize_;
+    bool haveFacialMarks_ = false;
+    std::int64_t facialCaptureMs_ = -1;
+    std::int64_t lastFacialMs_ = -1;
     ContextTracker context_;
     facelogon::FacialMotionTracker facialMotion_;
     std::vector<facelogon::win::LiveTrackPoint> displayPoints_;

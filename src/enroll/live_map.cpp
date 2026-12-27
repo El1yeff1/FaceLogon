@@ -744,6 +744,8 @@ void PaintLiveWindow(LiveState* st, HDC hdc) {
             std::wstring facial = L"Blink / smile: waiting";
             if (hdr.flags & facelogon::win::kLiveFlagBlink) facial = L"Blink: detected";
             else if (hdr.flags & facelogon::win::kLiveFlagSmile) facial = L"Smile: detected";
+            if ((hdr.flags & facelogon::win::kLiveFlagBlink) && (hdr.flags & facelogon::win::kLiveFlagSmile))
+                facial = L"Blink and smile: detected";
             const std::wstring second = L"3D readings: " + std::to_wstring(hdr.depthHits) +
                 L"   •   Flat readings: " + std::to_wstring(hdr.planarHits) + L"   •   " + facial;
             std::wstring third = L"Screen checks: no device detected";

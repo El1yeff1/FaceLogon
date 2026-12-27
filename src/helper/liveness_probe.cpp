@@ -509,15 +509,19 @@ void LivenessProbe::addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::
         if (faceSize.heightRatio >= 0.45f || faceSize.areaRatio >= 0.25f) {
             ++evidence_.nearHits;
         }
-        const auto facial = facial_.analyze(gray, [&] {
-            facelogon::Landmarks5 scaled = marks;
-            for (auto& p : scaled.p) {
-                p.x *= shrink;
-                p.y *= shrink;
-            }
-            return scaled;
-        }());
-        facialMotion_.add(facial, timeMs);
+        const std::int64_t facialTime = facialCaptureMs_ >= 0 ? facialCaptureMs_ : timeMs;
+        facialCaptureMs_ = -1;
+        facelogon::Landmarks5 scaled = marks;
+        for (auto& p : scaled.p) {
+            p.x *= shrink;
+            p.y *= shrink;
+        }
+        const auto facial = facial_.analyze(gray, scaled, facialTime);
+        facialMotion_.add(facial, facialTime);
+        facialMarks_ = scaled;
+        facialSize_ = gray.size();
+        haveFacialMarks_ = true;
+        lastFacialMs_ = facialTime;
         evidence_.blinks = facialMotion_.blinks();
         evidence_.smiles = facialMotion_.smiles();
         evidence_.eyesClosed = facialMotion_.eyesClosed();
@@ -615,6 +619,27 @@ void LivenessProbe::addFrame(const cv::Mat& frame, const cv::Mat& faceRow, std::
                    progress, screen ? 1 : 0, evidence_.depthHits);
         facelogon::win::LogLine(L"helper", line);
     }
+}
+
+void LivenessProbe::addFacialFrame(const cv::Mat& gray, std::int64_t captureMs) {
+    if (!config_.naturalLiveness || config_.challengeMode <= 0 || !haveFacialMarks_ ||
+        gray.empty() || gray.size() != facialSize_ || captureMs <= lastFacialMs_ ||
+        captureMs - lastFacialMs_ > 500) {
+        return;
+    }
+    const auto facial = facial_.analyze(gray, facialMarks_, captureMs);
+    facialMotion_.add(facial, captureMs);
+    lastFacialMs_ = captureMs;
+    evidence_.blinks = facialMotion_.blinks();
+    evidence_.smiles = facialMotion_.smiles();
+    evidence_.eyesClosed = facialMotion_.eyesClosed();
+}
+
+void LivenessProbe::interruptFacial(std::int64_t captureMs) {
+    facialMotion_.add(facelogon::FacialSample{}, captureMs);
+    evidence_.eyesClosed = facialMotion_.eyesClosed();
+    haveFacialMarks_ = false;
+    lastFacialMs_ = captureMs;
 }
 
 facelogon::LivenessVerdict LivenessProbe::verdict() const {
@@ -736,6 +761,9 @@ void LivenessProbe::resetScan() {
     facial_ = FacialAnalyzer{};
     context_ = ContextTracker{};
     facialMotion_ = facelogon::FacialMotionTracker{};
+    haveFacialMarks_ = false;
+    facialCaptureMs_ = -1;
+    lastFacialMs_ = -1;
     periodicSum_ = 0.f;
     alternateScore_ = -1.f;
     naturalPromptPending_ = false;

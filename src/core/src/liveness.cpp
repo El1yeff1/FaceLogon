@@ -722,54 +722,134 @@ bool confidentIdentity(const GalleryMatch& match, float threshold) {
 }
 
 void FacialMotionTracker::add(const FacialSample& sample, std::int64_t timeMs) {
-    if (!sample.valid || !std::isfinite(sample.leftEye) || !std::isfinite(sample.rightEye) ||
-        !std::isfinite(sample.mouth) || !std::isfinite(sample.stable)) {
+    const bool finite = std::isfinite(sample.leftEye) && std::isfinite(sample.rightEye) &&
+                        std::isfinite(sample.mouth) && std::isfinite(sample.stable) &&
+                        std::isfinite(sample.mouthBalance);
+    const bool gap = haveTime_ && (timeMs < lastTime_ || timeMs - lastTime_ > 750);
+    lastTime_ = timeMs;
+    haveTime_ = true;
+    if (!sample.valid || !finite || gap || sample.reset) {
         closed_ = false;
         openFrames_ = 0;
         smileFrames_ = 0;
-        return;
+        smileMisses_ = 0;
+        if (!sample.valid || !finite) return;
+        if (sample.reset) {
+            openFrames_ = 1;
+            smileActive_ = false;
+            return;
+        }
+        if (gap && !sample.reset) {
+            // The current frame can start a new observation after a gap.
+            smileActive_ = false;
+        }
     }
     const float stable = std::max(0.f, sample.stable);
-    if (stable > 0.16f) {
+    if (stable > (sample.detailed ? 0.18f : 0.16f)) {
         closed_ = false;
         openFrames_ = 0;
         smileFrames_ = 0;
+        smileMisses_ = 0;
         return;
     }
-    const float eyeLimit = std::max(0.085f, stable * 1.8f + 0.025f);
+
+    if (!sample.detailed) {
+        const float eyeLimit = std::max(0.085f, stable * 1.8f + 0.025f);
+        const bool bothClosed = sample.leftReduced && sample.rightReduced &&
+                                sample.leftEye >= eyeLimit && sample.rightEye >= eyeLimit;
+        const float openLimit = std::max(0.060f, stable * 1.3f + 0.015f);
+        const bool bothOpen = sample.leftEye < openLimit && sample.rightEye < openLimit;
+        if (closed_) {
+            if (timeMs - closedAt_ > 800 || timeMs < closedAt_) {
+                closed_ = false;
+                openFrames_ = 0;
+            } else if (bothOpen) {
+                ++blinks_;
+                closed_ = false;
+                openFrames_ = 1;
+            }
+        } else if (bothClosed && openFrames_ >= 2) {
+            closed_ = true;
+            closedAt_ = timeMs;
+        } else if (bothOpen) {
+            ++openFrames_;
+        } else {
+            openFrames_ = 0;
+        }
+        const float mouthLimit = std::max(0.12f, stable * 2.0f + 0.035f);
+        if (!closed_ && sample.mouth >= mouthLimit) {
+            ++smileFrames_;
+            if (smileFrames_ >= 3 && !smileActive_) {
+                ++smiles_;
+                smileActive_ = true;
+            }
+        } else {
+            smileFrames_ = 0;
+            if (sample.mouth < 0.06f) smileActive_ = false;
+        }
+        return;
+    }
+
+    const float eyeLimit = std::max(0.048f, stable * 1.65f + 0.018f);
+    const float weaker = std::min(sample.leftEye, sample.rightEye);
+    const float stronger = std::max(sample.leftEye, sample.rightEye);
     const bool bothClosed = sample.leftReduced && sample.rightReduced &&
-                            sample.leftEye >= eyeLimit && sample.rightEye >= eyeLimit;
-    const float openLimit = std::max(0.060f, stable * 1.3f + 0.015f);
-    const bool bothOpen = sample.leftEye < openLimit && sample.rightEye < openLimit;
+                            ((weaker >= eyeLimit) ||
+                             (stronger >= eyeLimit * 1.35f && weaker >= eyeLimit * 0.62f));
+    const float openLimit = std::max(0.036f, stable * 1.25f + 0.012f);
+    bool bothOpen = sample.leftEye < openLimit && sample.rightEye < openLimit;
 
     if (closed_) {
-        if (timeMs - closedAt_ > 800 || timeMs < closedAt_) {
+        if (timeMs - closedAt_ > 1100 || timeMs < closedAt_) {
             closed_ = false;
             openFrames_ = 0;
-        } else if (bothOpen) {
-            ++blinks_;
-            closed_ = false;
-            openFrames_ = 1;
+        } else {
+            const bool returned =
+                sample.leftEye <= std::max(openLimit, peakLeft_ * 0.38f) &&
+                sample.rightEye <= std::max(openLimit, peakRight_ * 0.38f) &&
+                sample.leftEye < peakLeft_ * 0.70f && sample.rightEye < peakRight_ * 0.70f;
+            if (bothOpen || returned) {
+                ++blinks_;
+                closed_ = false;
+                openFrames_ = 1;
+                bothOpen = true;
+            } else {
+                peakLeft_ = std::max(peakLeft_, sample.leftEye);
+                peakRight_ = std::max(peakRight_, sample.rightEye);
+            }
         }
-    } else if (bothClosed && openFrames_ >= 2) {
+    } else if (bothClosed && openFrames_ >= 1) {
         closed_ = true;
         closedAt_ = timeMs;
+        peakLeft_ = sample.leftEye;
+        peakRight_ = sample.rightEye;
     } else if (bothOpen) {
         ++openFrames_;
-    } else {
+    } else if (weaker < eyeLimit * 0.65f && stronger < eyeLimit) {
+        // A small transition does not erase the preceding open-eye observation.
+        if (openFrames_ > 0) --openFrames_;
+    } else if (stronger >= eyeLimit && weaker < eyeLimit * 0.5f) {
+        // A wink or a one-sided disturbance is not a blink.
         openFrames_ = 0;
     }
 
-    const float mouthLimit = std::max(0.12f, stable * 2.0f + 0.035f);
-    if (!closed_ && sample.mouth >= mouthLimit) {
+    const float mouthLimit = std::max(0.045f, stable * 1.65f + 0.020f);
+    const bool smiling = sample.mouth >= mouthLimit && sample.mouthBalance >= 0.38f;
+    if (smiling) {
         ++smileFrames_;
-        if (smileFrames_ >= 3 && !smileActive_) {
+        smileMisses_ = 0;
+        if (smileFrames_ >= 2 && !smileActive_) {
             ++smiles_;
             smileActive_ = true;
         }
     } else {
-        smileFrames_ = 0;
-        if (sample.mouth < 0.06f) {
+        if (smileFrames_ > 0 && smileMisses_ == 0 && sample.mouth >= mouthLimit * 0.65f) {
+            ++smileMisses_;
+        } else {
+            smileFrames_ = 0;
+            smileMisses_ = 0;
+        }
+        if (sample.mouth < std::max(0.032f, mouthLimit * 0.55f)) {
             smileActive_ = false;
         }
     }

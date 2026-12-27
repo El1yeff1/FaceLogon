@@ -155,7 +155,7 @@ if(WIN32)
 endif()
 
 if(WIN32 AND BUILD_TESTING AND FACELOGON_BUILD_HELPER AND OpenCV_FOUND)
-    add_executable(facelogon_image_tests src/tests/test_images.cpp src/helper/liveness_probe.cpp src/helper/presentation.cpp)
+    add_executable(facelogon_image_tests src/tests/test_images.cpp src/tests/test_facial.cpp src/helper/liveness_probe.cpp src/helper/presentation.cpp)
     target_include_directories(facelogon_image_tests PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/core/include ${OpenCV_INCLUDE_DIRS})
     if(DEFINED OpenCV_SHARED AND NOT OpenCV_SHARED)
         target_link_libraries(facelogon_image_tests PRIVATE facelogon_core_mt facelogon_win_mt ${OpenCV_LIBS})

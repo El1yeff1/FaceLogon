@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <string>
 
@@ -62,6 +63,9 @@ cv::Mat CloseEyes(const cv::Mat& image, const cv::Mat& f) {
     return out;
 }
 }
+
+void RunFacialSequenceTests(const cv::Mat& image, const cv::Mat& face,
+                            const std::function<void(bool, const std::string&)>& check);
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 3) {
@@ -244,6 +248,60 @@ int wmain(int argc, wchar_t** argv) {
         blinking.fill(&result);
         Check(result.liveness && (result.naturalProof == "blink" || result.naturalProof == "blink_depth"),
               "close-up live-looking face with a blink passes");
+    }
+
+    RunFacialSequenceTests(image, face, [](bool ok, const std::string& name) { Check(ok, name); });
+    {
+        LivenessProbe probe(models, config, true, facelogon::Challenge::Left, false);
+        for (int i = 0; i < 12; ++i) {
+            const std::int64_t time = 1000 + i * 150;
+            if (i == 4) probe.addFacialFrame(Gray(closed), time - 75);
+            probe.setFacialTime(time);
+            probe.addFrame(image, face, i * 150);
+        }
+        facelogon::HelperResult result;
+        probe.fill(&result);
+        facelogon::win::LivePacketHeader packet{};
+        probe.fillLive(&packet);
+        Check(result.liveness && result.naturalProof == "blink",
+              "blink captured only in an intermediate frame passes");
+        Check((packet.flags & facelogon::win::kLiveFlagBlink) != 0 &&
+                  (packet.flags & facelogon::win::kLiveFlagVerified) != 0,
+              "verification view shows the blink captured in an intermediate frame");
+    }
+    {
+        LivenessProbe probe(models, config, true, facelogon::Challenge::Left, false);
+        const cv::Mat patternedClosed = CloseEyes(patterned, face);
+        for (int i = 0; i < 16; ++i) {
+            const std::int64_t time = 1000 + i * 150;
+            if (i == 4) probe.addFacialFrame(Gray(patternedClosed), time - 75);
+            probe.setFacialTime(time);
+            probe.addFrame(patterned, face, i * 150);
+        }
+        Check(!probe.verdict().passed, "screen pattern is rejected with an intermediate blink");
+    }
+    {
+        FacialAnalyzer recoveryAnalyzer;
+        facelogon::FacialMotionTracker recoveryTracker;
+        for (int i = 0; i < 3; ++i) recoveryTracker.add(recoveryAnalyzer.analyze(gray, Marks(face), i * 50), i * 50);
+        recoveryTracker.add(recoveryAnalyzer.analyze(Gray(closed), Marks(face), 150), 150);
+        recoveryTracker.add(facelogon::FacialSample{}, 200);
+        recoveryTracker.add(recoveryAnalyzer.analyze(gray, Marks(face), 250), 250);
+        Check(recoveryTracker.blinks() == 0, "lost tracking does not complete an interrupted blink");
+        recoveryTracker.add(recoveryAnalyzer.analyze(Gray(closed), Marks(face), 300), 300);
+        recoveryTracker.add(recoveryAnalyzer.analyze(gray, Marks(face), 350), 350);
+        Check(recoveryTracker.blinks() == 1, "a new blink is detected after tracking recovers");
+    }
+
+    {
+        FacialAnalyzer initialAnalyzer;
+        facelogon::FacialMotionTracker initialTracker;
+        for (int i = 0; i < 12; ++i) {
+            const bool shut = i < 2 || i == 6 || i == 7;
+            const auto sample = initialAnalyzer.analyze(shut ? Gray(closed) : gray, Marks(face), i * 50);
+            initialTracker.add(sample, i * 50);
+        }
+        Check(initialTracker.blinks() == 1, "blink is detected when the scan starts with closed eyes");
     }
 
     if (argc >= 4) {

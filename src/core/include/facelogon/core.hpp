@@ -333,6 +333,10 @@ struct FacialSample {
     float stable = 0.f;
     bool leftReduced = false;
     bool rightReduced = false;
+    bool detailed = false;
+    bool reset = false;
+    bool trackingLost = false;
+    float mouthBalance = 1.f;
 };
 
 // Counts localized facial changes. Whole-image changes do not count.
@@ -351,6 +355,11 @@ private:
     bool closed_ = false;
     bool smileActive_ = false;
     std::int64_t closedAt_ = 0;
+    int smileMisses_ = 0;
+    float peakLeft_ = 0.f;
+    float peakRight_ = 0.f;
+    bool haveTime_ = false;
+    std::int64_t lastTime_ = 0;
 };
 
 struct LivenessEvidence {
